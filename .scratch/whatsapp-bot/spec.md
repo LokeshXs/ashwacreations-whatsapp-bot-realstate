@@ -96,6 +96,17 @@ Version 1 launches with one pilot Agency, on a design that lets more Agencies be
 55. As the operator, I want to pull 50 random chats a week, so that I can measure the pilot's targets.
 56. As the operator, I want each Agency's working hours, facts, nearby areas and Agent number to be settings, so that adding an Agency needs no code change.
 
+## Building on Telegram first
+
+The Meta app isn't available yet and there is no VPS, so the Bot runs on Telegram, on a local computer. WhatsApp is still the channel for the pilot. Its module is built alongside Telegram's in ticket 1 and tested with fake requests, and a setting chooses between them. Until ticket 14 goes live on WhatsApp, this section overrides the WhatsApp, hosting and database hosting details below.
+
+- Telegram messages are fetched by long polling, so no web server, domain or HTTPS is needed. The Express server runs only when WhatsApp is chosen.
+- The app runs as one process, with a local Postgres in Docker. Supabase arrives with the VPS.
+- Only the channel module knows whether a message came from Telegram or WhatsApp.
+- A Client is identified by a channel and that channel's ID for them. The phone number is separate and can be missing, because Telegram doesn't provide it.
+- The Telegram bot that received a message identifies the Agency.
+- The 24-hour rule and approved templates apply only to WhatsApp.
+
 ## Implementation Decisions
 
 ### Shape of the system

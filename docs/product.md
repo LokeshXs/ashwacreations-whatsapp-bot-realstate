@@ -143,6 +143,8 @@ For the pilot, every alert goes to one Agent's personal WhatsApp, sent from the 
 
 ## Tech stack
 
+We are building and testing on Telegram, on a local computer with a local Postgres, until the VPS and Meta app are ready. The table shows the setup for the pilot, which is still on WhatsApp.
+
 | Part | Choice |
 |---|---|
 | Language | TypeScript on Node.js |
