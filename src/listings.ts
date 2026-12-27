@@ -29,12 +29,16 @@ type Value = string | number | boolean | Date
 /** A Listing as a person entered it, not checked yet. */
 export type ListingInput = Partial<Record<keyof Listing, Value | null>>
 
+const PLACEHOLDERS = ['', '-', '--', '?', 'na', 'n/a', 'tbd']
+export const isBlank = (value: Value | null | undefined) =>
+  value === null || value === undefined || PLACEHOLDERS.includes(String(value).trim().toLowerCase())
+
 /** Checks a Listing, however it was entered. Returns it, or everything that is wrong with it. */
 export function checkListing(input: ListingInput): { listing: Listing } | { problems: string[] } {
   const problems: string[] = []
   const optional = <T>(field: keyof Listing, parse: (value: Value) => T): T | null => {
     const value = input[field]
-    if (value === undefined || value === null || String(value).trim() === '') return null
+    if (value === undefined || value === null || isBlank(value)) return null
     try {
       return parse(value)
     } catch (error) {
@@ -62,20 +66,24 @@ export function checkListing(input: ListingInput): { listing: Listing } | { prob
     furnishing: optional('furnishing', parseText),
     parking: optional('parking', parseText),
     deposit: optional('deposit', (value) => (Number(value) === 0 ? 0 : parseRupees(value))),
-    availableFrom: optional('availableFrom', (value) => (value instanceof Date ? value.toISOString().slice(0, 10) : parseText(value))),
+    availableFrom: optional('availableFrom', parseAvailableFrom),
     notes: optional('notes', (value) => (typeof value === 'string' ? value.trim() : parseText(value))),
     photoLinks: optional('photoLinks', parseLinks) ?? [],
+  }
+  // Less is most likely in lakhs or thousands, and Clients would be told a wrong price.
+  if (listing.offer === 'sale' && listing.price && listing.price < 100_000) {
+    problems.push(`${LABELS.price} must be the full amount in rupees, and ${listing.price} is too low for a sale`)
   }
   if (listing.offer === 'sale' && listing.deposit) problems.push(`${LABELS.deposit} must be blank for a home for sale`)
   return problems.length > 0 ? { problems } : { listing }
 }
 
-/** Capitals, so that "a-101" is the same home as "A-101". */
-export const parseCode = (value: Value) => parseText(value).toUpperCase()
+/** "a-101" is the same home as "A-101", and invisible characters from copying text don't make it another one. */
+export const parseCode = (value: Value) => parseText(value).replace(/[\u200b-\u200d\u2060]/g, '').toUpperCase()
 
 function parseText(value: Value) {
   // Excel turns text such as "3/10" into a date.
-  if (value instanceof Date) throw new Error('is a date. If it should be text, format the cell as text and type it again')
+  if (value instanceof Date) throw new Error('must be text, but is a date. In Excel, format the cell as text and type it again')
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
   return String(value).trim().replace(/\s+/g, ' ')
 }
@@ -87,7 +95,12 @@ const oneOf = <T extends string>(options: readonly T[]) => (value: Value) => {
 }
 
 function parseNumber(value: Value, min: number, max: number) {
-  const number = typeof value === 'string' ? Number(value.replace(/[₹,\s]/g, '') || NaN) : value
+  let number = value
+  if (typeof value === 'string') {
+    // One number only, as in 4500000, 45,00,000 or ₹4,500,000.
+    const digits = /^(?:₹|rs\.?)?\s*(\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.\d+)?$/i.exec(value.trim())?.[1]
+    number = digits ? Number(digits.replaceAll(',', '')) : NaN
+  }
   if (typeof number !== 'number' || !(number >= min && number <= max)) {
     throw new Error(`must be a number from ${min} to ${max}, not "${value}"`)
   }
@@ -96,11 +109,19 @@ function parseNumber(value: Value, min: number, max: number) {
 
 function parseRupees(value: Value) {
   try {
-    // Under 1000 it is most likely in lakhs or thousands, and Clients would be told a wrong price.
+    // Even a rent is more than this, so less is most likely in thousands.
     return parseNumber(value, 1000, 100_000_000_000)
   } catch {
     throw new Error(`must be the full amount in rupees, such as 4500000, not "${value}"`)
   }
+}
+
+function parseAvailableFrom(value: Value) {
+  if (value instanceof Date) return value.toISOString().slice(0, 10)
+  const text = parseText(value)
+  // 05/01/2027 could be January or May, and a bare number is a date that lost its format.
+  if (/^\d+$|^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/.test(text)) throw new Error(`must be a date such as 5 Jan 2027, or a word, not "${text}"`)
+  return text
 }
 
 function parseBedrooms(value: Value) {
@@ -110,8 +131,8 @@ function parseBedrooms(value: Value) {
 }
 
 function parseLinks(value: Value) {
-  // A comma can also be part of a link.
-  const links = String(value).trim().split(/,?\s+|,(?=https?:)/i)
+  // A comma or semicolon can also be part of a link.
+  const links = String(value).trim().split(/[,;]?\s+|[,;](?=https?:)/i)
   const wrong = links.find((link) => !/^https?:/i.test(link) || !URL.canParse(link))
   if (wrong !== undefined) throw new Error(`must be links that start with https://, not "${wrong}"`)
   return links

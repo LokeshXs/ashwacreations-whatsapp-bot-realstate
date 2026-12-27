@@ -1,8 +1,10 @@
-import { readSheet, type CellValue } from 'read-excel-file/node'
+import { readFile } from 'node:fs/promises'
+import { strFromU8, unzipSync } from 'fflate'
+import readExcelFile, { type CellValue } from 'read-excel-file/node'
 import { findAgencyByName } from './agencies.ts'
 import type { Database } from './db.ts'
 import {
-  applyChanges, changedFields, checkListing, findChanges, LABELS, parseCode, type Changes, type Listing, type ListingInput,
+  applyChanges, changedFields, checkListing, findChanges, isBlank, LABELS, parseCode, type Changes, type Listing, type ListingInput,
 } from './listings.ts'
 
 type Operator = { print(line: string): void; confirm(): Promise<boolean> }
@@ -33,7 +35,18 @@ export async function importListings(db: Database, agencyName: string, path: str
 }
 
 async function readListings(path: string): Promise<{ newList: Listing[]; problems: string[] }> {
-  const [header = [], ...rows] = await readSheet(path)
+  const file = await readFile(path)
+  const sheets = await readExcelFile(file)
+  const errorCells = findErrorCells(file)
+  if (errorCells.length > 0) return { newList: [], problems: errorCells }
+
+  const isCode = (title: CellValue | null) => normalizeTitle(title) === normalizeTitle(LABELS.code)
+  const withHomes = sheets.filter(({ data }) => data[0]?.some(isCode))
+  if (withHomes.length > 1) {
+    const names = withHomes.map(({ sheet }) => sheet).join(', ')
+    return { newList: [], problems: [`More than one sheet has homes (${names}). Hidden sheets count too. Keep only the right one`] }
+  }
+  const [header = [], ...rows] = (withHomes[0] ?? sheets[0])?.data ?? []
   const titles = header.map(normalizeTitle)
   const fields = Object.entries(LABELS) as [keyof Listing, string][]
   const known = fields.map(([, label]) => normalizeTitle(label))
@@ -71,8 +84,18 @@ async function readListings(path: string): Promise<{ newList: Listing[]; problem
   return { newList, problems }
 }
 
+/** Cells such as #REF!, on any sheet. They are looked up separately because `readExcelFile` returns them as blank. */
+function findErrorCells(file: Uint8Array) {
+  const sheets = unzipSync(file, { filter: ({ name }) => /^xl\/worksheets\/[^/]+\.xml$/.test(name) })
+  return Object.values(sheets).flatMap((xml) =>
+    [...strFromU8(xml).matchAll(/<(?:\w+:)?c\s([^>]*\bt="e"[^>]*)>.*?<(?:\w+:)?v>([^<]*)/gs)].map(([, attributes, error]) => {
+      const cell = /\br="([A-Z]+(\d+))"/.exec(attributes!)
+      return `Row ${cell?.[2]}: cell ${cell?.[1]} shows ${error} instead of a value`
+    }),
+  )
+}
+
 const normalizeTitle = (title: CellValue | null) => String(title ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
-const isBlank = (value: CellValue | null | undefined) => value === null || value === undefined || String(value).trim() === ''
 
 function* describeChanges({ added, changed, shownAgain, hidden }: Changes) {
   yield* describeList('Added', added.map(describe))

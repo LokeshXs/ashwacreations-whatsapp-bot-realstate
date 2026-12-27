@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest'
 import writeExcelFile, { type Row } from 'write-excel-file/node'
@@ -53,6 +54,10 @@ afterAll(async () => {
 async function importRows(rows: Row[], { header = HEADER as Row, answer = true, name = agency, whileAsking = async () => {} } = {}) {
   const path = join(folder, `${files++}.xlsx`)
   await writeExcelFile([header, ...rows]).toFile(path)
+  return importFile(path, { answer, name, whileAsking })
+}
+
+async function importFile(path: string, { answer = true, name = agency, whileAsking = async () => {} } = {}) {
   let asked = false
   const lines: string[] = []
   const imported = await importListings(db, name, path, {
@@ -162,7 +167,7 @@ test('a file with any problem changes nothing, and lists every problem with its 
     '  Row 5: Listing code is missing',
     '  Row 5: Price or monthly rent must be the full amount in rupees, such as 4500000, not "45"',
     '  Row 6: Size in sq ft must be a number from 1 to 1000000, not "big"',
-    '  Row 6: Floor is a date. If it should be text, format the cell as text and type it again',
+    '  Row 6: Floor must be text, but is a date. In Excel, format the cell as text and type it again',
     '  Row 6: Listing code A-101 is already used in row 2',
     '  Row 7: Photo links must be links that start with https://, not "photo1.jpg"',
     '  Row 7: Deposit (rent only) must be blank for a home for sale',
@@ -239,4 +244,67 @@ test('the command applies the file only when the operator types yes', async () =
   }
   expect(await run('yes\n')).toEqual({ code: 0, output: expect.stringContaining('Done.') })
   expect(await codesOf()).toEqual(['A-101'])
+})
+
+test('prices that Clients would be told wrongly are rejected', async () => {
+  const sale = (price: string | number) => [...FLAT.slice(0, 6), price]
+  const rent = (price: string | number) => [...RENTED.slice(0, 6), price]
+  for (const row of [sale(4500), sale('45,00'), sale('0x112A88'), rent('25000 30000'), rent('25,000, 30,000'), rent('25,000-30,000')]) {
+    const { imported, output } = await importRows([row])
+    expect({ row, imported }).toEqual({ row, imported: false })
+    expect(output).toContain('Row 2: Price or monthly rent must be the full amount in rupees')
+  }
+  for (const row of [sale('₹45,00,000'), sale('4,500,000'), sale('Rs. 4500000'), rent('1000')]) {
+    expect({ row, ...(await importRows([row], { answer: false })) }).toMatchObject({ row, asked: true })
+  }
+})
+
+test('placeholders count as blank', async () => {
+  const { imported } = await importRows([[...FLAT, null, 'NA', '-', '?', 0, 'TBD', 'n/a', '--']])
+  expect(imported).toBe(true)
+  expect((await listingsOf())[0]).toMatchObject({ floor: null, furnishing: null, parking: null, available_from: null, notes: null, photo_links: [] })
+
+  const { output } = await importRows([[...FLAT.slice(0, 4), '-', 2, 4500000]])
+  expect(output).toContain('Row 2: Area is missing')
+})
+
+test('an available date that could be misread is rejected', async () => {
+  const row = (date: string | number) => [[...FLAT, null, null, null, null, null, date]]
+  for (const date of ['05/01/2027', 46392]) {
+    expect((await importRows(row(date))).output).toContain('Row 2: Available from must be a date such as 5 Jan 2027')
+  }
+  await importRows(row('Immediately'))
+  expect((await listingsOf())[0]).toMatchObject({ available_from: 'Immediately' })
+})
+
+test('photo links can be separated by semicolons, and invisible characters in a code are ignored', async () => {
+  await importRows([['A-101\u200b', ...FLAT.slice(1), ...Array(7).fill(null), 'https://photos.example/1.jpg;https://photos.example/2.jpg']])
+  expect(await listingsOf()).toMatchObject([
+    { code: 'A-101', photo_links: ['https://photos.example/1.jpg', 'https://photos.example/2.jpg'] },
+  ])
+})
+
+test('a cell with a formula error is a problem, not a blank', async () => {
+  const path = join(folder, 'formula-error.xlsx')
+  await writeExcelFile([HEADER, FLAT, [...RENTED, 12345]]).toFile(path)
+  const files = unzipSync(await readFile(path))
+  const sheet = Object.keys(files).find((name) => name.endsWith('sheet1.xml'))!
+  const xml = strFromU8(files[sheet]!).replace(/<c r="H3"[^>]*><v>12345<\/v>/, '<c r="H3" t="e"><f>B9/0</f><v>#DIV/0!</v>')
+  await writeFile(path, zipSync({ ...files, [sheet]: strToU8(xml) }))
+
+  const { imported, output } = await importFile(path)
+  expect(imported).toBe(false)
+  expect(output.split('\n').slice(1)).toEqual(['  Row 3: cell H3 shows #DIV/0! instead of a value'])
+})
+
+test('the sheet with the homes is found by its columns, and two of them are refused', async () => {
+  const path = join(folder, 'sheets.xlsx')
+  const homes = { sheet: 'Homes', data: [HEADER, FLAT] }
+  await writeExcelFile([{ sheet: 'Notes', data: [['Call Asha']] }, homes]).toFile(path)
+  expect((await importFile(path)).imported).toBe(true)
+
+  await writeExcelFile([{ sheet: 'Old', data: [HEADER, RENTED] }, homes]).toFile(path)
+  const { imported, output } = await importFile(path)
+  expect(imported).toBe(false)
+  expect(output).toContain('More than one sheet has homes (Old, Homes)')
 })

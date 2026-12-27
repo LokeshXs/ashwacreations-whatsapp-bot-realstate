@@ -18,3 +18,7 @@ Spec: `.scratch/whatsapp-bot/spec.md`
 - [ ] A blank detail is reported as not known, with an offer to connect an Agent
 - [ ] Hidden Listings are never offered; asking for one by code gets "no longer available"
 - [ ] Listings from another Agency can never appear
+
+## Comments
+
+From ticket 04: areas and cities are saved as the Agency typed them, so "Baner" and "baner" can both exist. Compare them ignoring capitals, and give the AI each area name once.

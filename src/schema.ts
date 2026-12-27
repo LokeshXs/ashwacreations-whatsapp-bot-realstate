@@ -60,7 +60,7 @@ export const listings = pgTable(
   {
     id: integer().primaryKey().generatedAlwaysAsIdentity(),
     agencyId: integer('agency_id').notNull().references(() => agencies.id),
-    /** The Agency's own code for the home, in capitals. Never reused for another home. */
+    /** The Agency's own code for the home, in capitals. Agencies are told not to reuse it for another home. */
     code: text().notNull(),
     offer: offer().notNull(),
     homeType: homeType('home_type').notNull(),
