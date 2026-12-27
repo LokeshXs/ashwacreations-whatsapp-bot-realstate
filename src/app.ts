@@ -19,7 +19,8 @@ export async function startApp(
     config.channel.name === 'telegram' ? telegram(config.channel, fetch) : whatsapp(config.channel, fetch)
 
   const db = await openDatabase(config.databaseUrl)
-  const boss = new PgBoss({ connectionString: config.databaseUrl })
+  // Looks for jobs cut off by a crash more often than the default minute, as they hold up their Client's next reply.
+  const boss = new PgBoss({ connectionString: config.databaseUrl, superviseIntervalSeconds: 10, monitorIntervalSeconds: 10 })
   boss.on('error', (error) => logError('Background jobs:', error))
   await boss.start()
   await channel.start(await startConversations(db, boss, channel, ai, config.replyTimes, now))

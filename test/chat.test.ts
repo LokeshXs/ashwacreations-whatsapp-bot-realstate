@@ -1,7 +1,7 @@
 import { createServer, type AddressInfo } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
-import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import { addAgency, setAgencyFacts } from '../src/agencies.ts'
 import type { AiRequest } from '../src/ai.ts'
 import { startApp, type App } from '../src/app.ts'
@@ -35,6 +35,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
   const saved = new pg.Pool({ connectionString: databaseUrl })
   saved.on('error', () => {}) // the outage test closes its connections
   let app: App
+  let time = NOW
   const aiRequests: AiRequest[] = []
   let failNextAiCall = false
   let beforeAiAnswers: ((request: AiRequest) => Promise<void>) | undefined
@@ -46,6 +47,15 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
       throw new Error('The AI is unavailable')
     }
     return AI_REPLY
+  }
+  /** Makes the AI wait before replying in chats containing this text, until the returned function is called. */
+  const holdAi = (text: string) => {
+    let finish!: () => void
+    const held = new Promise<void>((resolve) => (finish = resolve))
+    beforeAiAnswers = async ({ history }) => {
+      if (history.some((m) => m.text.includes(text))) await held
+    }
+    return finish
   }
   /** What the AI was asked in chats containing this text. */
   const askedAbout = (text: string) => aiRequests.filter((r) => r.history.some((m) => m.text.includes(text)))
@@ -59,7 +69,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await setAgencyFacts(db, 'Sunrise Homes', '+91 20 5555 0100', 'Office: 12 Baner Road, Pune. Open 10 am to 7 pm, closed on Sundays.')
     await db.$client.end()
     const config = loadConfig({ CHANNEL: channel.name, DATABASE_URL: databaseUrl, ...channel.env, ...REPLY_TIMES, AI_API_KEY: 'test-key' })
-    app = await startApp(config, { fetch: channel.fetch, now: () => NOW, ai })
+    app = await startApp(config, { fetch: channel.fetch, now: () => time, ai })
   })
 
   afterAll(async () => {
@@ -67,6 +77,11 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await saved.end()
     await admin.query(`drop database ${database} with (force)`)
     await admin.end()
+  })
+
+  afterEach(() => {
+    beforeAiAnswers = undefined
+    time = NOW
   })
 
   const repliesTo = (client: string) => channel.sent.filter((s) => s.to === client).map((s) => s.text)
@@ -175,11 +190,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
 
   test('messages that arrive while a reply is worked on go into the next reply', async () => {
     const client = newClient()
-    let finish!: () => void
-    const held = new Promise<void>((resolve) => (finish = resolve))
-    beforeAiAnswers = async ({ history }) => {
-      if (history.some((m) => m.text === `First ${client}`)) await held
-    }
+    const finish = holdAi(client)
     await channel.deliver(channel.textMessage(client, 1, `First ${client}`))
     await vi.waitFor(() => expect(askedAbout(client)).toHaveLength(1), { timeout: 5000 })
     await channel.deliver(channel.textMessage(client, 2, 'Second'))
@@ -188,7 +199,6 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(askedAbout(client)).toHaveLength(1)
 
     finish()
-    beforeAiAnswers = undefined
     await jobsDone()
     expect(askedAbout(client).map((r) => r.history)).toEqual([
       [{ from: 'client', text: `First ${client}` }],
@@ -202,13 +212,25 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(repliesTo(client)).toEqual([AI_REPLY, AI_REPLY])
   })
 
+  test('the AI sees each reply right after the messages it answered', async () => {
+    const client = newClient()
+    const finish = holdAi(client)
+    await channel.deliver(channel.textMessage(client, 1, `First ${client}`))
+    await vi.waitFor(() => expect(askedAbout(client)).toHaveLength(1), { timeout: 5000 })
+    await channel.deliver(channel.textMessage(client, 2, 'Second'))
+    finish()
+    await vi.waitFor(() => expect(repliesTo(client)).toHaveLength(1))
+    time = new Date(NOW.getTime() + 60_000)
+    await jobsDone()
+    await channel.deliver(channel.textMessage(client, 3, 'Third'))
+    await jobsDone()
+
+    expect(askedAbout(client).at(-1)!.history.map((m) => m.text)).toEqual([`First ${client}`, AI_REPLY, 'Second', AI_REPLY, 'Third'])
+  })
+
   test('a Client whose reply is slow does not hold up another Client', async () => {
     const [slow, other] = [newClient(), newClient()]
-    let finish!: () => void
-    const held = new Promise<void>((resolve) => (finish = resolve))
-    beforeAiAnswers = async ({ history }) => {
-      if (history.some((m) => m.text.includes(slow))) await held
-    }
+    const finish = holdAi(slow)
     await channel.deliver(channel.textMessage(slow, 1, `Hi ${slow}`))
     await vi.waitFor(() => expect(askedAbout(slow)).toHaveLength(1), { timeout: 5000 })
     await channel.deliver(channel.textMessage(other, 1, 'Hello'))
@@ -216,7 +238,6 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(repliesTo(slow)).toEqual([])
 
     finish()
-    beforeAiAnswers = undefined
     await jobsDone()
     expect(repliesTo(slow)).toEqual([AI_REPLY])
   })

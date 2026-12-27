@@ -37,8 +37,9 @@ export async function startConversations(
   // One queue per channel, so that switching channel doesn't send one channel's replies through the other.
   const queue = `replies-${channel.name}`
   // A job cut off by losing the database restarts when it expires. That must be longer than an AI call, a send and `release`.
-  const options = { retryLimit: 10, retryDelay: 1, retryBackoff: true, expireInSeconds: 90 }
-  // 'stately' allows each Client, by singletonKey, one waiting job and one running job.
+  // The delay is capped because a job waiting for its retry takes the place of newer jobs' retries. This tries for about 30 minutes.
+  const options = { retryLimit: 60, retryDelay: 1, retryBackoff: true, retryDelayMax: 30, expireInSeconds: 90 }
+  // 'stately' allows each Client, by singletonKey, one job per state: queued, waiting for a retry, and running.
   await boss.createQueue(queue, { ...options, policy: 'stately' })
   await boss.updateQueue(queue, options) // createQueue leaves an existing queue as it is
 
@@ -86,13 +87,13 @@ export async function startConversations(
     return row!.seconds === null ? undefined : Number(row!.seconds)
   }
 
-  /** Does nothing if the Client already has a job waiting. That one runs no later, and waits again if it's too early. */
+  /** Does nothing if the Client already has a job queued. That one runs no later, and waits again if it's too early. */
   async function schedule(tx: Transaction, clientId: number, seconds: number) {
     await boss.send(queue, { clientId }, { db: fromDrizzle(tx, sql), singletonKey: String(clientId), startAfter: seconds })
   }
 
-  /** The Client's unanswered messages, or none if it's too early to reply. */
-  async function takeDueMessages(clientId: number) {
+  /** The Client's unanswered messages. If it's too early to reply, returns none and schedules a later job. */
+  async function dueMessages(clientId: number) {
     return transaction(db, async (tx) => {
       // Waits for a message that is being saved, as that found this job still queued and made no other.
       await tx.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).for('update')
@@ -111,7 +112,7 @@ export async function startConversations(
   }
 
   async function reply(clientId: number) {
-    const unanswered = await takeDueMessages(clientId)
+    const unanswered = await dueMessages(clientId)
     if (unanswered.length === 0) return
     const [client] = await db
       .select({
@@ -155,12 +156,12 @@ export async function startConversations(
   }
 
   async function composeReply(clientId: number, agency: Agency, unanswered: SavedMessage[]) {
-    // Unanswered messages go last, even if an earlier reply was saved after they arrived.
+    // Ordered by when they were answered, as a message can arrive while the reply to earlier ones is worked on.
     const earlier = await db
       .select({ direction: messages.direction, text: messages.text })
       .from(messages)
       .where(and(eq(messages.clientId, clientId), or(eq(messages.direction, 'out'), isNotNull(messages.answeredAt))))
-      .orderBy(desc(messages.id))
+      .orderBy(desc(sql`coalesce(${messages.answeredAt}, ${messages.at})`), desc(messages.id))
       .limit(HISTORY_LIMIT)
     const isFirstReply = !earlier.some((m) => m.direction === 'out')
     if (unanswered.every((m) => m.text === null)) {
