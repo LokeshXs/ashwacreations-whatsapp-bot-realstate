@@ -8,11 +8,15 @@
   "scripts": {
     "start": "node --env-file=.env src/main.ts",
     "agency": "node --env-file=.env src/add-agency.ts",
+    "agency-facts": "node --env-file=.env src/set-agency-facts.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/openai": "^4.0.145",
+    "ai": "^7.1.21",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "pg": "^8.23.1",

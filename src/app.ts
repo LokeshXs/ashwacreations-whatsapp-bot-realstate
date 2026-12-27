@@ -1,4 +1,5 @@
 import { PgBoss } from 'pg-boss'
+import { createAi } from './ai.ts'
 import type { Channel } from './channel.ts'
 import type { Config } from './config.ts'
 import { startConversations } from './conversations.ts'
@@ -9,8 +10,11 @@ import { whatsapp } from './whatsapp.ts'
 
 export type App = { stop(): Promise<void> }
 
-/** `fetch` and `now` are replaced in the chat test. */
-export async function startApp(config: Config, { fetch = globalThis.fetch, now = () => new Date() } = {}): Promise<App> {
+/** `fetch`, `now` and `ai` are replaced in the chat test. */
+export async function startApp(
+  config: Config,
+  { fetch = globalThis.fetch, now = () => new Date(), ai = createAi(config.ai) } = {},
+): Promise<App> {
   const channel: Channel =
     config.channel.name === 'telegram' ? telegram(config.channel, fetch) : whatsapp(config.channel, fetch)
 
@@ -18,7 +22,7 @@ export async function startApp(config: Config, { fetch = globalThis.fetch, now =
   const boss = new PgBoss({ connectionString: config.databaseUrl })
   boss.on('error', (error) => logError('Background jobs:', error))
   await boss.start()
-  await channel.start(await startConversations(db, boss, channel, now))
+  await channel.start(await startConversations(db, boss, channel, ai, now))
 
   return {
     async stop() {

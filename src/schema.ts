@@ -6,6 +6,9 @@ export const direction = pgEnum('direction', ['in', 'out'])
 export const agencies = pgTable('agencies', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   name: text().notNull().unique(),
+  officePhone: text('office_phone'),
+  /** What the Bot may tell Clients about the Agency, such as its address and opening hours. */
+  facts: text(),
 })
 
 /** The Telegram bot or WhatsApp number an Agency receives messages on. */
