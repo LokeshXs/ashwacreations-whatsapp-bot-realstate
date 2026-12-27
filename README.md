@@ -36,6 +36,9 @@ dashboard. Meta's webhook goes to `/webhook`.
 
 To change the AI, set `AI_PROVIDER` (`openai` or `anthropic`), `AI_MODEL` and that provider's `AI_API_KEY`.
 
+To change how long the Bot waits for more messages before replying, set `REPLY_AFTER_SECONDS` and
+`REPLY_AT_MOST_AFTER_SECONDS`.
+
 ## Develop
 
 - `npm test` runs the chat test. It needs the local database, and creates its own `chat_test_*` databases there.

@@ -4,7 +4,10 @@ export type ChannelConfig =
 
 export type AiConfig = { provider: 'openai' | 'anthropic'; model: string; apiKey: string }
 
-export type Config = { databaseUrl: string; channel: ChannelConfig; ai: AiConfig }
+/** The Bot replies this long after the Client's last message, but at most this long after the first unanswered one. */
+export type ReplyTimes = { afterSeconds: number; atMostAfterSeconds: number }
+
+export type Config = { databaseUrl: string; channel: ChannelConfig; ai: AiConfig; replyTimes: ReplyTimes }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
   const required = (name: string) => {
@@ -37,5 +40,19 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     return { provider, model, apiKey: required('AI_API_KEY') }
   }
 
-  return { databaseUrl: required('DATABASE_URL'), channel: channel(), ai: ai() }
+  const seconds = (name: string, fallback: number) => {
+    const value = Number(env[name] || fallback)
+    if (!Number.isFinite(value) || value < 0) throw new Error(`${name} must be a number of seconds, not "${env[name]}"`)
+    return value
+  }
+
+  return {
+    databaseUrl: required('DATABASE_URL'),
+    channel: channel(),
+    ai: ai(),
+    replyTimes: {
+      afterSeconds: seconds('REPLY_AFTER_SECONDS', 5),
+      atMostAfterSeconds: seconds('REPLY_AT_MOST_AFTER_SECONDS', 15),
+    },
+  }
 }

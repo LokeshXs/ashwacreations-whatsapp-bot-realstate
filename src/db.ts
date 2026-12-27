@@ -17,7 +17,7 @@ export async function openDatabase(url: string) {
   return db
 }
 
-type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
+export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
 /** Use instead of `db.transaction`, which never gives back a connection that dies while the transaction begins. */
 export async function transaction<T>(db: Database, run: (tx: Transaction) => Promise<T>): Promise<T> {

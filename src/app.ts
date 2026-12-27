@@ -22,7 +22,7 @@ export async function startApp(
   const boss = new PgBoss({ connectionString: config.databaseUrl })
   boss.on('error', (error) => logError('Background jobs:', error))
   await boss.start()
-  await channel.start(await startConversations(db, boss, channel, ai, now))
+  await channel.start(await startConversations(db, boss, channel, ai, config.replyTimes, now))
 
   return {
     async stop() {

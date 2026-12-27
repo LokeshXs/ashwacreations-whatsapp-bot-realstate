@@ -45,6 +45,8 @@ export const messages = pgTable(
     /** Null when the Client sent something other than text. */
     text: text(),
     at: timestamp({ withTimezone: true }).notNull(),
+    /** When we saved it, by the database's clock. `at` is the channel's clock, and only to the second. */
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
     /** Incoming only. Set just before the reply is sent. */
     answeredAt: timestamp('answered_at', { withTimezone: true }),
   },

@@ -1,10 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { and, desc, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { fromDrizzle, type PgBoss } from 'pg-boss'
 import { findAgencyId, type Agency } from './agencies.ts'
 import type { Ai } from './ai.ts'
 import { NotSentError, type Channel, type IncomingMessage } from './channel.ts'
-import { transaction, type Database } from './db.ts'
+import type { ReplyTimes } from './config.ts'
+import { transaction, type Database, type Transaction } from './db.ts'
 import { instructionsFor } from './instructions.ts'
 import { logError } from './log.ts'
 import { agencies, agencyChannels, clients, messages } from './schema.ts'
@@ -16,13 +17,29 @@ export const ASK_TO_TYPE =
 /** Keeps the size and cost of an AI call steady in a long chat. */
 const HISTORY_LIMIT = 50
 
+// shortcut: a slow AI or channel can fill all of these and make other Clients wait. Raise it when that many chat at once.
+const REPLIES_AT_ONCE = 10
+
+type SavedMessage = Pick<typeof messages.$inferSelect, 'direction' | 'text'>
+
+const unansweredBy = (clientId: number) =>
+  and(eq(messages.clientId, clientId), eq(messages.direction, 'in'), isNull(messages.answeredAt))
+
 /** Saves Clients' messages and answers them in background jobs. */
-export async function startConversations(db: Database, boss: PgBoss, channel: Channel, ai: Ai, now: () => Date) {
+export async function startConversations(
+  db: Database,
+  boss: PgBoss,
+  channel: Channel,
+  ai: Ai,
+  replyTimes: ReplyTimes,
+  now: () => Date,
+) {
   // One queue per channel, so that switching channel doesn't send one channel's replies through the other.
-  const queue = `reply-${channel.name}`
+  const queue = `replies-${channel.name}`
   // A job cut off by losing the database restarts when it expires. That must be longer than an AI call, a send and `release`.
   const options = { retryLimit: 10, retryDelay: 1, retryBackoff: true, expireInSeconds: 90 }
-  await boss.createQueue(queue, options)
+  // 'stately' allows each Client, by singletonKey, one waiting job and one running job.
+  await boss.createQueue(queue, { ...options, policy: 'stately' })
   await boss.updateQueue(queue, options) // createQueue leaves an existing queue as it is
 
   async function receive(message: IncomingMessage) {
@@ -51,92 +68,122 @@ export async function startConversations(db: Database, boss: PgBoss, channel: Ch
         })
         .onConflictDoNothing()
         .returning({ id: messages.id })
-      if (saved) await boss.send(queue, { messageId: saved.id }, { db: fromDrizzle(tx, sql) })
+      if (saved) await schedule(tx, client!.id, (await secondsUntilDue(tx, client!.id))!)
     })
   }
 
-  async function reply(messageId: number) {
-    const [message] = await db
+  /** Seconds until the Client's unanswered messages are due a reply. Undefined if there are none. */
+  async function secondsUntilDue(tx: Transaction, clientId: number) {
+    const [row] = await tx
       .select({
-        clientId: messages.clientId,
-        text: messages.text,
-        answeredAt: messages.answeredAt,
+        seconds: sql<string | null>`extract(epoch from least(
+          max(${messages.receivedAt}) + ${replyTimes.afterSeconds} * interval '1 second',
+          min(${messages.receivedAt}) + ${replyTimes.atMostAfterSeconds} * interval '1 second'
+        ) - now())`,
+      })
+      .from(messages)
+      .where(unansweredBy(clientId))
+    return row!.seconds === null ? undefined : Number(row!.seconds)
+  }
+
+  /** Does nothing if the Client already has a job waiting. That one runs no later, and waits again if it's too early. */
+  async function schedule(tx: Transaction, clientId: number, seconds: number) {
+    await boss.send(queue, { clientId }, { db: fromDrizzle(tx, sql), singletonKey: String(clientId), startAfter: seconds })
+  }
+
+  /** The Client's unanswered messages, or none if it's too early to reply. */
+  async function takeDueMessages(clientId: number) {
+    return transaction(db, async (tx) => {
+      // Waits for a message that is being saved, as that found this job still queued and made no other.
+      await tx.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).for('update')
+      const seconds = await secondsUntilDue(tx, clientId)
+      if (seconds === undefined) return []
+      if (seconds > 0) {
+        await schedule(tx, clientId, seconds)
+        return []
+      }
+      return tx
+        .select({ id: messages.id, direction: messages.direction, text: messages.text })
+        .from(messages)
+        .where(unansweredBy(clientId))
+        .orderBy(messages.id)
+    })
+  }
+
+  async function reply(clientId: number) {
+    const unanswered = await takeDueMessages(clientId)
+    if (unanswered.length === 0) return
+    const [client] = await db
+      .select({
         to: { channelClientId: clients.channelClientId, phone: clients.phone },
         address: agencyChannels.address,
         agency: agencies,
       })
-      .from(messages)
-      .innerJoin(clients, eq(clients.id, messages.clientId))
+      .from(clients)
       .innerJoin(agencies, eq(agencies.id, clients.agencyId))
       .innerJoin(agencyChannels, and(eq(agencyChannels.agencyId, clients.agencyId), eq(agencyChannels.channel, clients.channel)))
-      .where(eq(messages.id, messageId))
-    if (!message || message.answeredAt) return
-    const text = await composeReply(messageId, message)
+      .where(eq(clients.id, clientId))
+    if (!client) return
+    const text = await composeReply(clientId, client.agency, unanswered)
+    const messageIds = unanswered.map((m) => m.id)
 
     // Recorded before sending, so that a retry can't send it twice.
     const replyId = await transaction(db, async (tx) => {
-      const [unanswered] = await tx
+      const answered = await tx
         .update(messages)
         .set({ answeredAt: now() })
-        .where(and(eq(messages.id, messageId), isNull(messages.answeredAt)))
+        .where(and(inArray(messages.id, messageIds), isNull(messages.answeredAt)))
         .returning({ id: messages.id })
-      if (!unanswered) return
+      // Only possible if this job outlived its expiry and another took over.
+      if (answered.length < messageIds.length) throw new Error('Some of the messages were answered meanwhile')
       const [saved] = await tx
         .insert(messages)
-        .values({ clientId: message.clientId, direction: 'out', text, at: now() })
+        .values({ clientId, direction: 'out', text, at: now() })
         .returning({ id: messages.id })
       return saved!.id
     })
-    if (replyId === undefined) return
 
     let channelMessageId
     try {
-      channelMessageId = await channel.send(message.address, message.to, text)
+      channelMessageId = await channel.send(client.address, client.to, text)
     } catch (error) {
       // After any other error the reply may have arrived. A missing reply is better than a repeated one.
-      if (error instanceof NotSentError) await release(messageId, replyId)
+      if (error instanceof NotSentError) await release(messageIds, replyId)
       throw error
     }
     await db.update(messages).set({ channelMessageId }).where(eq(messages.id, replyId))
   }
 
-  async function composeReply(messageId: number, message: { clientId: number; text: string | null; agency: Agency }) {
-    // Later messages get their own reply, so they are left out unless this is a retry and they already had it.
+  async function composeReply(clientId: number, agency: Agency, unanswered: SavedMessage[]) {
+    // Unanswered messages go last, even if an earlier reply was saved after they arrived.
     const earlier = await db
       .select({ direction: messages.direction, text: messages.text })
       .from(messages)
-      .where(
-        and(
-          eq(messages.clientId, message.clientId),
-          or(eq(messages.direction, 'out'), lt(messages.id, messageId), isNotNull(messages.answeredAt)),
-        ),
-      )
+      .where(and(eq(messages.clientId, clientId), or(eq(messages.direction, 'out'), isNotNull(messages.answeredAt))))
       .orderBy(desc(messages.id))
       .limit(HISTORY_LIMIT)
     const isFirstReply = !earlier.some((m) => m.direction === 'out')
-    if (message.text === null) {
-      return isFirstReply ? `Hi, I'm the automated assistant of ${message.agency.name}. ${ASK_TO_TYPE}` : ASK_TO_TYPE
+    if (unanswered.every((m) => m.text === null)) {
+      return isFirstReply ? `Hi, I'm the automated assistant of ${agency.name}. ${ASK_TO_TYPE}` : ASK_TO_TYPE
     }
-    const history = earlier.reverse().map(({ direction, text }) => ({
+    const history = [...earlier.reverse(), ...unanswered].map(({ direction, text }) => ({
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
-    return ai({
-      instructions: instructionsFor(message.agency, isFirstReply),
-      history: [...history, { from: 'client', text: message.text }],
-    })
+    const text = await ai({ instructions: instructionsFor(agency, isFirstReply), history })
+    return unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text
   }
 
-  /** Makes the message unanswered again, so that the retried job replies to it. */
-  async function release(messageId: number, replyId: number) {
-    // shortcut: gives up after 30 seconds without a database, leaving the message marked as answered.
+  /** Makes the messages unanswered again, so that the retried job replies to them. */
+  async function release(messageIds: number[], replyId: number) {
+    // shortcut: gives up after 30 seconds without a database, leaving the messages marked as answered.
     // Ticket 11 (outages) should cover longer ones.
     const deadline = Date.now() + 30_000
     while (true) {
       try {
         return await transaction(db, async (tx) => {
           await tx.delete(messages).where(eq(messages.id, replyId))
-          await tx.update(messages).set({ answeredAt: null }).where(eq(messages.id, messageId))
+          await tx.update(messages).set({ answeredAt: null }).where(inArray(messages.id, messageIds))
         })
       } catch (error) {
         if (Date.now() > deadline) throw error
@@ -145,11 +192,11 @@ export async function startConversations(db: Database, boss: PgBoss, channel: Ch
     }
   }
 
-  await boss.work<{ messageId: number }>(queue, { pollingIntervalSeconds: 0.5 }, async ([job]) => {
+  await boss.work<{ clientId: number }>(queue, { pollingIntervalSeconds: 0.5, localConcurrency: REPLIES_AT_ONCE }, async ([job]) => {
     try {
-      await reply(job!.data.messageId)
+      await reply(job!.data.clientId)
     } catch (error) {
-      logError(`Replying to message ${job!.data.messageId} failed:`, error)
+      logError(`Replying to Client ${job!.data.clientId} failed:`, error)
       throw error
     }
   })
