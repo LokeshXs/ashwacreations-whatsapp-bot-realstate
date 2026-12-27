@@ -39,8 +39,20 @@ To change the AI, set `AI_PROVIDER` (`openai` or `anthropic`), `AI_MODEL` and th
 To change how long the Bot waits for more messages before replying, set `REPLY_AFTER_SECONDS` and
 `REPLY_AT_MOST_AFTER_SECONDS`.
 
+## Import an Agency's Listings
+
+Give the Agency `docs/listings-template.xlsx` to fill in. Its second sheet explains the columns. Then run:
+
+```sh
+npm run import-listings -- "Sunrise Homes" listings.xlsx
+```
+
+It checks the whole file, shows what will be added, changed and hidden, and applies it when you type `yes`. The file must
+list every home the Agency offers, as homes missing from it are hidden from Clients.
+
 ## Develop
 
-- `npm test` runs the chat test. It needs the local database, and creates its own `chat_test_*` databases there.
+- `npm test` runs the chat test and the file test. They need the local database, and create their own `chat_test_*` and
+  `file_test_*` databases there.
 - `npm run typecheck`
 - `npm run db:generate` creates a migration after a change to `src/schema.ts`.

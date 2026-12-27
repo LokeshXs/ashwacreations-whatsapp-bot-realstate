@@ -1,7 +1,9 @@
-import { integer, pgEnum, pgTable, primaryKey, text, timestamp, unique } from 'drizzle-orm/pg-core'
+import { bigint, boolean, integer, pgEnum, pgTable, primaryKey, real, text, timestamp, unique } from 'drizzle-orm/pg-core'
 
 export const channel = pgEnum('channel', ['telegram', 'whatsapp'])
 export const direction = pgEnum('direction', ['in', 'out'])
+export const offer = pgEnum('offer', ['sale', 'rent'])
+export const homeType = pgEnum('home_type', ['flat', 'house', 'villa'])
 
 export const agencies = pgTable('agencies', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -51,4 +53,34 @@ export const messages = pgTable(
     answeredAt: timestamp('answered_at', { withTimezone: true }),
   },
   (t) => [unique().on(t.clientId, t.channelMessageId)],
+)
+
+export const listings = pgTable(
+  'listings',
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    agencyId: integer('agency_id').notNull().references(() => agencies.id),
+    /** The Agency's own code for the home, in capitals. Never reused for another home. */
+    code: text().notNull(),
+    offer: offer().notNull(),
+    homeType: homeType('home_type').notNull(),
+    city: text().notNull(),
+    area: text().notNull(),
+    /** Can be a half, as in 2.5 BHK. */
+    bedrooms: real().notNull(),
+    /** In rupees: the price, or the rent per month. */
+    price: bigint({ mode: 'number' }).notNull(),
+    // Null in the details below means that the Agency hasn't told us.
+    sizeSqFt: integer('size_sq_ft'),
+    floor: text(),
+    furnishing: text(),
+    parking: text(),
+    deposit: bigint({ mode: 'number' }),
+    availableFrom: text('available_from'),
+    notes: text(),
+    photoLinks: text('photo_links').array().notNull(),
+    /** Not in the Agency's latest file, so never offered to Clients. */
+    hidden: boolean().notNull().default(false),
+  },
+  (t) => [unique().on(t.agencyId, t.code)],
 )

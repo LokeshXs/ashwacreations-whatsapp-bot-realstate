@@ -26,3 +26,9 @@ export async function findAgencyId(db: Pick<Database, 'select'>, channel: Channe
     .where(and(eq(agencyChannels.channel, channel), eq(agencyChannels.address, address)))
   return row?.agencyId
 }
+
+export async function findAgencyByName(db: Pick<Database, 'select'>, name: string) {
+  const [agency] = await db.select().from(agencies).where(eq(agencies.name, name))
+  if (!agency) throw new Error(`There is no Agency named "${name}"`)
+  return agency
+}
