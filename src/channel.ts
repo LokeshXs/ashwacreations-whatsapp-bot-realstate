@@ -1,0 +1,50 @@
+export type IncomingMessage = {
+  /** The Telegram bot or WhatsApp number that received it. */
+  address: string
+  /** The channel's own ID for the Client. */
+  clientId: string
+  phone: string | null
+  messageId: string
+  /** Null when the Client sent something other than text. */
+  text: string | null
+  at: Date
+}
+
+/** Must throw if the message could not be saved, so that the channel delivers it again. */
+export type Receive = (message: IncomingMessage) => Promise<void>
+
+export type Channel = {
+  name: 'telegram' | 'whatsapp'
+  start(receive: Receive): Promise<void>
+  stop(): Promise<void>
+  /** Returns the channel's ID for the sent message. Throws NotSentError only if it certainly wasn't sent. */
+  send(from: string, to: { clientId: string; phone: string | null }, text: string): Promise<string>
+}
+
+export class NotSentError extends Error {}
+
+const NEVER_CONNECTED = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']
+
+/** POSTs JSON and returns the parsed answer. */
+export async function postJson(
+  fetch: typeof globalThis.fetch,
+  url: string,
+  body: object,
+  { headers, signal = AbortSignal.timeout(15_000) }: { headers?: Record<string, string>; signal?: AbortSignal } = {},
+): Promise<any> {
+  let response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (error) {
+    const code = ((error as Error).cause as { code?: string } | undefined)?.code
+    if (code && NEVER_CONNECTED.includes(code)) throw new NotSentError(`Could not connect: ${code}`)
+    throw error
+  }
+  if (!response.ok) throw new NotSentError(`HTTP ${response.status}: ${await response.text()}`)
+  return response.json()
+}

@@ -1,0 +1,21 @@
+import { and, eq } from 'drizzle-orm'
+import type { Channel } from './channel.ts'
+import type { Database } from './db.ts'
+import { agencies, agencyChannels } from './schema.ts'
+
+/** Connects a bot or number to the Agency with this name, creating the Agency if it's new. */
+export async function addAgency(db: Database, name: string, channel: Channel['name'], address: string) {
+  await db.transaction(async (tx) => {
+    await tx.insert(agencies).values({ name }).onConflictDoNothing()
+    const [agency] = await tx.select().from(agencies).where(eq(agencies.name, name))
+    await tx.insert(agencyChannels).values({ channel, address, agencyId: agency!.id })
+  })
+}
+
+export async function findAgencyId(db: Pick<Database, 'select'>, channel: Channel['name'], address: string) {
+  const [row] = await db
+    .select({ agencyId: agencyChannels.agencyId })
+    .from(agencyChannels)
+    .where(and(eq(agencyChannels.channel, channel), eq(agencyChannels.address, address)))
+  return row?.agencyId
+}
