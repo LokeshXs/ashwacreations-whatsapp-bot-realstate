@@ -7,8 +7,8 @@ const RETRY_MS = 2000
 
 /** What a Client can send besides text. Anything else, such as a pinned message, is a notice from Telegram. */
 const OTHER_CONTENT = [
-  'animation', 'audio', 'contact', 'dice', 'document', 'location', 'photo', 'poll', 'sticker', 'venue', 'video',
-  'video_note', 'voice',
+  'animation', 'audio', 'checklist', 'contact', 'dice', 'document', 'location', 'paid_media', 'photo', 'poll',
+  'sticker', 'story', 'venue', 'video', 'video_note', 'voice',
 ]
 
 export function telegram({ botToken }: { botToken: string }, fetch: typeof globalThis.fetch): Channel {
@@ -53,23 +53,23 @@ export function telegram({ botToken }: { botToken: string }, fetch: typeof globa
     },
 
     async send(from, to, text) {
-      const sent = await call('sendMessage', { chat_id: to.clientId, text })
-      return messageId(from, sent.message_id)
+      const sent = await call('sendMessage', { chat_id: to.channelClientId, text })
+      return channelMessageId(from, sent.message_id)
     },
   }
 }
 
 /** Telegram numbers messages within a chat, so another bot could reuse the number for the same Client. */
-const messageId = (address: string, id: number) => `${address}:${id}`
+const channelMessageId = (address: string, id: number) => `${address}:${id}`
 
 function parseUpdate({ message }: any, address: string): IncomingMessage | undefined {
   if (message?.chat.type !== 'private') return
   if (message.text === undefined && !OTHER_CONTENT.some((kind) => kind in message)) return
   return {
     address,
-    clientId: String(message.chat.id),
+    channelClientId: String(message.chat.id),
     phone: null,
-    messageId: messageId(address, message.message_id),
+    channelMessageId: channelMessageId(address, message.message_id),
     text: message.text ?? null,
     at: new Date(message.date * 1000),
   }

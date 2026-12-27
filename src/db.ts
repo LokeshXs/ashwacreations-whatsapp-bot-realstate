@@ -16,3 +16,18 @@ export async function openDatabase(url: string) {
   await migrate(db, { migrationsFolder: fileURLToPath(new URL('../drizzle', import.meta.url)) })
   return db
 }
+
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
+
+/** Use instead of `db.transaction`, which never gives back a connection that dies while the transaction begins. */
+export async function transaction<T>(db: Database, run: (tx: Transaction) => Promise<T>): Promise<T> {
+  const client = await db.$client.connect()
+  let failed = true
+  try {
+    const result = await drizzle(client).transaction(run)
+    failed = false
+    return result
+  } finally {
+    client.release(failed) // true closes the connection instead of reusing it
+  }
+}

@@ -1,8 +1,9 @@
 import { createHmac } from 'node:crypto'
 
 export type Sent = { to: string; text: string }
-/** 'rejected': the channel refuses it. 'lost': it is sent, but the connection drops before the answer. */
-export type SendFailure = 'rejected' | 'lost'
+/** 'rejected': the channel refuses it. 'lost': it is sent, but the connection drops before the answer.
+ * 'gateway': it is sent, but a gateway answers with an error. */
+export type SendFailure = 'rejected' | 'lost' | 'gateway'
 
 export type FakeChannel = {
   name: 'telegram' | 'whatsapp'
@@ -12,6 +13,7 @@ export type FakeChannel = {
   fetch: typeof fetch
   sent: Sent[]
   failNextSend?: SendFailure
+  beforeSend?: () => Promise<void>
   /** Deliver messages the way the real channel does, redelivering until they are confirmed. */
   deliver(...messages: unknown[]): Promise<void>
   textMessage(client: string, id: number, text: string): unknown
@@ -74,11 +76,13 @@ export function fakeTelegram(): FakeChannel {
         return json({ ok: true, result: queue })
       }
       if (method === 'sendMessage') {
+        await channel.beforeSend?.()
         const failure = channel.failNextSend
         channel.failNextSend = undefined
         if (failure === 'rejected') return json({ ok: false, error_code: 429, description: 'Too Many Requests: retry after 1' }, 429)
         channel.sent.push({ to: String(body.chat_id), text: body.text })
-        if (failure === 'lost') throw new TypeError('fetch failed', { cause: new Error('other side closed') })
+        if (failure === 'gateway') return new Response('Bad Gateway', { status: 502 })
+      if (failure === 'lost') throw new TypeError('fetch failed', { cause: new Error('other side closed') })
         return json({ ok: true, result: { message_id: 100_000 + channel.sent.length, date: AT, chat: { id: body.chat_id, type: 'private' }, text: body.text } })
       }
       return json({ ok: false, error_code: 404, description: 'Not Found' }, 404)
@@ -121,7 +125,7 @@ export function fakeWhatsApp(port: number) {
     phoneOf: (client: string) => client,
     sent: [] as Sent[],
     failNextSend: undefined as SendFailure | undefined,
-    holdSends: undefined as Promise<void> | undefined,
+    beforeSend: undefined as (() => Promise<void>) | undefined,
     async deliver(...items: unknown[]) {
       const isMessage = (item: any) => 'type' in item
       const payload = body({
@@ -140,13 +144,14 @@ export function fakeWhatsApp(port: number) {
     async fetch(url: string | URL | Request, init?: RequestInit) {
       if (!String(url).endsWith(`/${channel.address}/messages`)) return json({ error: { message: 'Unknown path', code: 100 } }, 404)
       if (new Headers(init?.headers).get('authorization') !== 'Bearer test-access-token') return json({ error: { message: 'Bad token', code: 190 } }, 401)
-      await channel.holdSends
+      await channel.beforeSend?.()
       const failure = channel.failNextSend
       channel.failNextSend = undefined
       if (failure === 'rejected') return json({ error: { message: 'Rate limit hit', code: 130429 } }, 429)
       const request = JSON.parse(String(init?.body))
       const to = request.to ?? request.recipient
       channel.sent.push({ to, text: request.text.body })
+      if (failure === 'gateway') return new Response('Bad Gateway', { status: 502 })
       if (failure === 'lost') throw new TypeError('fetch failed', { cause: new Error('other side closed') })
       return json({ messaging_product: 'whatsapp', contacts: [{ input: to, wa_id: to }], messages: [{ id: `wamid.reply.${channel.sent.length}` }] })
     },

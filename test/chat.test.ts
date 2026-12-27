@@ -8,7 +8,7 @@ import { FIXED_REPLY } from '../src/conversations.ts'
 import { openDatabase } from '../src/db.ts'
 import { fakeTelegram, fakeWhatsApp, type FakeChannel } from './fake-channels.ts'
 
-const ADMIN_URL = process.env.TEST_DATABASE_URL ?? 'postgres://bot:bot@127.0.0.1:5433/bot'
+const ADMIN_URL = 'postgres://bot:bot@127.0.0.1:5433/bot'
 const NOW = new Date('2026-09-21T14:14:00Z')
 
 const freePort = () =>
@@ -64,11 +64,17 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
   const jobsDone = () =>
     vi.waitFor(
       async () => {
-        const { rows } = await saved.query(`select state from pgboss.job where name like 'reply%' and state <> 'completed'`)
+        const { rows } = await saved.query(`select state from pgboss.job where name not like '\\_\\_pgboss%' and state <> 'completed'`)
         expect(rows).toEqual([])
       },
       { timeout: 20_000, interval: 50 },
     )
+
+  const stopDatabase = async () => {
+    await admin.query(`alter database ${database} allow_connections false`)
+    await admin.query('select pg_terminate_backend(pid) from pg_stat_activity where datname = $1', [database])
+  }
+  const startDatabase = () => admin.query(`alter database ${database} allow_connections true`)
 
   test('a message is saved against the Agency and Client, and gets the fixed reply', async () => {
     const client = newClient()
@@ -137,9 +143,38 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(await messagesOf(client)).toHaveLength(2)
   })
 
-  test('a retried job does not repeat a reply that was already sent', async () => {
+  test('a reply refused while the database is unavailable is sent again', async () => {
     const client = newClient()
-    channel.failNextSend = 'lost'
+    channel.failNextSend = 'rejected'
+    channel.beforeSend = async () => {
+      channel.beforeSend = undefined
+      await stopDatabase()
+      setTimeout(startDatabase, 1000)
+    }
+    await channel.deliver(channel.textMessage(client, 1, 'Hello'))
+    await vi.waitFor(() => expect(repliesTo(client)).toEqual([FIXED_REPLY]), { timeout: 20_000 })
+    await jobsDone()
+
+    expect(await messagesOf(client)).toHaveLength(2)
+  })
+
+  test('a message is not saved if its job cannot be', async () => {
+    const client = newClient()
+    await saved.query('alter table pgboss.job_common rename to job_hidden')
+    const delivery = channel.deliver(channel.textMessage(client, 1, 'Hello'))
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const savedWithoutJob = await messagesOf(client)
+    await saved.query('alter table pgboss.job_hidden rename to job_common')
+    await delivery
+    expect(savedWithoutJob).toEqual([])
+
+    await jobsDone()
+    expect(repliesTo(client)).toEqual([FIXED_REPLY])
+  })
+
+  test.each(['lost', 'gateway'] as const)('a retried job does not repeat a reply that was already sent (%s)', async (failure) => {
+    const client = newClient()
+    channel.failNextSend = failure
     await channel.deliver(channel.textMessage(client, 1, 'Hello'))
     await jobsDone()
 
@@ -149,15 +184,14 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
 
   test('a message is not confirmed while the database is unavailable, and is answered once it is back', async () => {
     const client = newClient()
-    await admin.query(`alter database ${database} allow_connections false`)
-    await admin.query('select pg_terminate_backend(pid) from pg_stat_activity where datname = $1', [database])
+    await stopDatabase()
 
     let confirmed = false
     const delivery = channel.deliver(channel.textMessage(client, 1, 'Hello')).then(() => (confirmed = true))
     await new Promise((resolve) => setTimeout(resolve, 1000))
     expect(confirmed).toBe(false)
 
-    await admin.query(`alter database ${database} allow_connections true`)
+    await startDatabase()
     await delivery
     await jobsDone()
     expect(repliesTo(client)).toEqual([FIXED_REPLY])
@@ -182,6 +216,13 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
       expect(await messagesOf(client)).toEqual([])
     })
 
+    test('a request returns an error while the database is unavailable', async () => {
+      await stopDatabase()
+      const response = await whatsapp.post(whatsapp.body({ messages: [whatsapp.textMessage(newClient(), 1, 'Hello')] }))
+      await startDatabase()
+      expect(response.status).toBe(500)
+    })
+
     test('a message to an unknown number is logged and not answered', async () => {
       const client = newClient()
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -197,11 +238,13 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     test('a request is confirmed without waiting for the reply', async () => {
       const client = newClient()
       let release!: () => void
-      whatsapp.holdSends = new Promise((resolve) => (release = resolve))
+      const held = new Promise<void>((resolve) => (release = resolve))
+      whatsapp.beforeSend = () => held
       await whatsapp.deliver(whatsapp.textMessage(client, 1, 'Hello'))
       expect(repliesTo(client)).toEqual([])
 
       release()
+      whatsapp.beforeSend = undefined
       await jobsDone()
       expect(repliesTo(client)).toEqual([FIXED_REPLY])
     })

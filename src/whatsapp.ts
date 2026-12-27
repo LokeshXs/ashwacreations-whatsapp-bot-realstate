@@ -66,7 +66,7 @@ export function whatsapp(config: WhatsAppConfig, fetch: typeof globalThis.fetch)
         {
           messaging_product: 'whatsapp',
           recipient_type: 'individual',
-          ...(to.phone ? { to: to.phone } : { recipient: to.clientId }),
+          ...(to.phone ? { to: to.phone } : { recipient: to.channelClientId }),
           type: 'text',
           text: { body: text },
         },
@@ -93,9 +93,9 @@ function parseWebhook(body: any): IncomingMessage[] {
         .map((message: any) => ({
           address: value.metadata.phone_number_id,
           // `from` is the phone number, which is missing for a Client who hides it.
-          clientId: message.from_user_id ?? message.from,
+          channelClientId: message.from_user_id ?? message.from,
           phone: message.from ?? null,
-          messageId: message.id,
+          channelMessageId: message.id,
           text: message.text?.body ?? null,
           at: new Date(Number(message.timestamp) * 1000),
         })),

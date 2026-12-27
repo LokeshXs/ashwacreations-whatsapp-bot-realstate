@@ -2,9 +2,9 @@ export type IncomingMessage = {
   /** The Telegram bot or WhatsApp number that received it. */
   address: string
   /** The channel's own ID for the Client. */
-  clientId: string
+  channelClientId: string
   phone: string | null
-  messageId: string
+  channelMessageId: string
   /** Null when the Client sent something other than text. */
   text: string | null
   at: Date
@@ -18,7 +18,7 @@ export type Channel = {
   start(receive: Receive): Promise<void>
   stop(): Promise<void>
   /** Returns the channel's ID for the sent message. Throws NotSentError only if it certainly wasn't sent. */
-  send(from: string, to: { clientId: string; phone: string | null }, text: string): Promise<string>
+  send(from: string, to: { channelClientId: string; phone: string | null }, text: string): Promise<string>
 }
 
 export class NotSentError extends Error {}
@@ -45,6 +45,8 @@ export async function postJson(
     if (code && NEVER_CONNECTED.includes(code)) throw new NotSentError(`Could not connect: ${code}`)
     throw error
   }
+  // A 5xx can come from a gateway after the message was accepted, so it doesn't prove anything.
+  if (response.status >= 500) throw new Error(`HTTP ${response.status}`)
   if (!response.ok) throw new NotSentError(`HTTP ${response.status}: ${await response.text()}`)
   return response.json()
 }
