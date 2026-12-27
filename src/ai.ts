@@ -3,6 +3,9 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { generateText } from 'ai'
 import type { AiConfig } from './config.ts'
 
+const DECLINE =
+  'Sorry, I can only help with property questions. / Maaf kijiye, main sirf property ke sawaalon mein madad kar sakta hoon.'
+
 export type ChatMessage = { from: 'client' | 'bot'; text: string }
 
 export type AiRequest = {
@@ -30,6 +33,8 @@ export function createAi({ provider, model, apiKey }: AiConfig): Ai {
       // The original error holds the whole chat, which must not reach the logs.
       throw new Error(`The AI call failed: ${error.message}`)
     })
+    // The provider refused the message. Trying again would only be refused again.
+    if (finishReason === 'content-filter') return DECLINE
     if (finishReason !== 'stop' || !text.trim()) throw new Error(`The AI gave no complete reply: ${finishReason}`)
     return text
   }

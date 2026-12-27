@@ -188,6 +188,19 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(history).toEqual([{ from: 'client', text: attack }])
   })
 
+  test('a retried message is answered knowing what was said since', async () => {
+    const client = newClient()
+    failNextAiCall = true
+    await channel.deliver(channel.textMessage(client, 1, `First ${client}`), channel.textMessage(client, 2, `Second ${client}`))
+    await jobsDone()
+
+    expect(askedAbout(client).at(-1)!.history).toEqual([
+      { from: 'client', text: `Second ${client}` },
+      { from: 'bot', text: AI_REPLY },
+      { from: 'client', text: `First ${client}` },
+    ])
+  })
+
   test('a message is answered once the AI is back after failing', async () => {
     const client = newClient()
     failNextAiCall = true

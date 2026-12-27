@@ -7,6 +7,7 @@ import type { ChannelConfig } from './config.ts'
 import { logError } from './log.ts'
 
 const GRAPH_URL = 'https://graph.facebook.com/v27.0'
+const MAX_TEXT_LENGTH = 4096
 
 /** What a Client can send. Other types, such as reactions and number changes, need no reply. */
 const CLIENT_MESSAGE_TYPES = [
@@ -68,7 +69,7 @@ export function whatsapp(config: WhatsAppConfig, fetch: typeof globalThis.fetch)
           recipient_type: 'individual',
           ...(to.phone ? { to: to.phone } : { recipient: to.channelClientId }),
           type: 'text',
-          text: { body: text },
+          text: { body: text.slice(0, MAX_TEXT_LENGTH) },
         },
         { headers: { authorization: `Bearer ${config.accessToken}` } },
       )

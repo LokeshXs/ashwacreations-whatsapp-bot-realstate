@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, desc, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import { fromDrizzle, type PgBoss } from 'pg-boss'
 import { findAgencyId, type Agency } from './agencies.ts'
 import type { Ai } from './ai.ts'
@@ -15,15 +15,15 @@ export const ASK_TO_TYPE =
 
 /** Keeps the size and cost of an AI call steady in a long chat. */
 const HISTORY_LIMIT = 50
-/** The longest text that Telegram and WhatsApp accept. */
-const MAX_REPLY_LENGTH = 4096
 
 /** Saves Clients' messages and answers them in background jobs. */
 export async function startConversations(db: Database, boss: PgBoss, channel: Channel, ai: Ai, now: () => Date) {
   // One queue per channel, so that switching channel doesn't send one channel's replies through the other.
   const queue = `reply-${channel.name}`
   // A job cut off by losing the database restarts when it expires. That must be longer than an AI call, a send and `release`.
-  await boss.createQueue(queue, { retryLimit: 10, retryDelay: 1, retryBackoff: true, expireInSeconds: 90 })
+  const options = { retryLimit: 10, retryDelay: 1, retryBackoff: true, expireInSeconds: 90 }
+  await boss.createQueue(queue, options)
+  await boss.updateQueue(queue, options) // createQueue leaves an existing queue as it is
 
   async function receive(message: IncomingMessage) {
     await transaction(db, async (tx) => {
@@ -101,11 +101,16 @@ export async function startConversations(db: Database, boss: PgBoss, channel: Ch
   }
 
   async function composeReply(messageId: number, message: { clientId: number; text: string | null; agency: Agency }) {
-    // Messages that arrived after this one get their own reply.
+    // Later messages get their own reply, so they are left out unless this is a retry and they already had it.
     const earlier = await db
       .select({ direction: messages.direction, text: messages.text })
       .from(messages)
-      .where(and(eq(messages.clientId, message.clientId), or(eq(messages.direction, 'out'), lt(messages.id, messageId))))
+      .where(
+        and(
+          eq(messages.clientId, message.clientId),
+          or(eq(messages.direction, 'out'), lt(messages.id, messageId), isNotNull(messages.answeredAt)),
+        ),
+      )
       .orderBy(desc(messages.id))
       .limit(HISTORY_LIMIT)
     const isFirstReply = !earlier.some((m) => m.direction === 'out')
@@ -116,11 +121,10 @@ export async function startConversations(db: Database, boss: PgBoss, channel: Ch
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
-    const reply = await ai({
+    return ai({
       instructions: instructionsFor(message.agency, isFirstReply),
       history: [...history, { from: 'client', text: message.text }],
     })
-    return reply.slice(0, MAX_REPLY_LENGTH)
   }
 
   /** Makes the message unanswered again, so that the retried job replies to it. */

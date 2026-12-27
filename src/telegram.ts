@@ -4,6 +4,7 @@ import { logError } from './log.ts'
 
 const POLL_SECONDS = 50
 const RETRY_MS = 2000
+const MAX_TEXT_LENGTH = 4096
 
 /** What a Client can send besides text. Anything else, such as a pinned message, is a notice from Telegram. */
 const OTHER_CONTENT = [
@@ -53,7 +54,7 @@ export function telegram({ botToken }: { botToken: string }, fetch: typeof globa
     },
 
     async send(from, to, text) {
-      const sent = await call('sendMessage', { chat_id: to.channelClientId, text })
+      const sent = await call('sendMessage', { chat_id: to.channelClientId, text: text.slice(0, MAX_TEXT_LENGTH) })
       return channelMessageId(from, sent.message_id)
     },
   }
