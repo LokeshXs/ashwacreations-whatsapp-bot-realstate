@@ -6,7 +6,7 @@ Spec: `.scratch/whatsapp-bot/spec.md` (see "Building on Telegram first")
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human (needs a bot token from @BotFather to check with a real Telegram account; steps in `README.md`)
+**Status:** done
 
 ### Both channels
 
@@ -27,7 +27,7 @@ Spec: `.scratch/whatsapp-bot/spec.md` (see "Building on Telegram first")
 
 - [x] New messages are fetched by long polling, so no public address, domain or web server is needed
 - [x] Group chats are ignored
-- [ ] A message from a real Telegram account gets a reply
+- [x] A message from a real Telegram account gets a reply
 
 ### WhatsApp (fake requests only, until ticket 14)
 
