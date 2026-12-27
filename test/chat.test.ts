@@ -399,6 +399,24 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(repliesTo(client)).toEqual([AI_REPLY])
   })
 
+  if (channel.name === 'telegram') {
+    test('the Client sees that the Bot is typing until the reply arrives', async () => {
+      const client = newClient()
+      const timesShown = () => channel.typing!.filter((c) => c === client).length
+      const finish = holdAi(client)
+      await channel.deliver(channel.textMessage(client, 1, `Hi ${client}`))
+      await vi.waitFor(() => expect(timesShown()).toBe(1), { timeout: 5000 })
+      // Telegram hides it after 5 seconds.
+      await vi.waitFor(() => expect(timesShown()).toBe(2), { timeout: 5000 })
+
+      finish()
+      await jobsDone()
+      expect(repliesTo(client)).toEqual([AI_REPLY])
+      await sleep(4500)
+      expect(timesShown()).toBe(2)
+    })
+  }
+
   if (channel.name === 'whatsapp') {
     const verify = (token: string) =>
       fetch(`${whatsapp.url}?hub.mode=subscribe&hub.challenge=1158201444&hub.verify_token=${token}`)

@@ -19,6 +19,8 @@ export type Channel = {
   stop(): Promise<void>
   /** Returns the channel's ID for the sent message. Throws NotSentError only if it certainly wasn't sent. */
   send(from: string, to: { channelClientId: string; phone: string | null }, text: string): Promise<string>
+  /** Shows the Client that the Bot is typing, for about 5 seconds or until a message is sent. */
+  showTyping?(to: { channelClientId: string }): Promise<void>
 }
 
 export class NotSentError extends Error {}

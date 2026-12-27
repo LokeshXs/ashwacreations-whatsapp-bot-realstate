@@ -125,7 +125,7 @@ export async function startConversations(
       .innerJoin(agencyChannels, and(eq(agencyChannels.agencyId, clients.agencyId), eq(agencyChannels.channel, clients.channel)))
       .where(eq(clients.id, clientId))
     if (!client) return
-    const text = await composeReply(clientId, client.agency, unanswered)
+    const text = await composeReply(clientId, client, unanswered)
     const messageIds = unanswered.map((m) => m.id)
 
     // Recorded before sending, so that a retry can't send it twice.
@@ -155,7 +155,11 @@ export async function startConversations(
     await db.update(messages).set({ channelMessageId }).where(eq(messages.id, replyId))
   }
 
-  async function composeReply(clientId: number, agency: Agency, unanswered: SavedMessage[]) {
+  async function composeReply(
+    clientId: number,
+    { agency, to }: { agency: Agency; to: { channelClientId: string } },
+    unanswered: SavedMessage[],
+  ) {
     // Ordered by when they were answered, as a message can arrive while the reply to earlier ones is worked on.
     const earlier = await db
       .select({ direction: messages.direction, text: messages.text })
@@ -171,8 +175,17 @@ export async function startConversations(
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
-    const text = await ai({ instructions: instructionsFor(agency, isFirstReply), history })
+    const stopTyping = keepTyping(to)
+    const text = await ai({ instructions: instructionsFor(agency, isFirstReply), history }).finally(stopTyping)
     return unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text
+  }
+
+  /** Shows that the Bot is typing until the returned function is called. A failure must not stop the reply. */
+  function keepTyping(to: { channelClientId: string }) {
+    const show = () => void channel.showTyping?.(to).catch((error) => logError('Showing typing failed:', error))
+    show()
+    const timer = setInterval(show, 4000) // it disappears after 5 seconds
+    return () => clearInterval(timer)
   }
 
   /** Makes the messages unanswered again, so that the retried job replies to them. */

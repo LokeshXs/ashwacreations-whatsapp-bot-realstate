@@ -12,6 +12,8 @@ export type FakeChannel = {
   phoneOf(client: string): string | null
   fetch: typeof fetch
   sent: Sent[]
+  /** The Clients who were shown that the Bot is typing, once for each time. Telegram only. */
+  typing?: string[]
   failNextSend?: SendFailure
   beforeSend?: () => Promise<void>
   /** Deliver messages the way the real channel does, redelivering until they are confirmed. */
@@ -44,6 +46,7 @@ export function fakeTelegram(): FakeChannel {
     env: { TELEGRAM_BOT_TOKEN: '7000000001:test-token' },
     phoneOf: () => null,
     sent: [],
+    typing: [],
     async deliver(...updates) {
       queue.push(...updates.map((update) => ({ update_id: ++updateId, ...(update as object) })))
       while (queue.length > 0) await new Promise((r) => setTimeout(r, 20))
@@ -74,6 +77,10 @@ export function fakeTelegram(): FakeChannel {
           init?.signal?.throwIfAborted()
         }
         return json({ ok: true, result: queue })
+      }
+      if (method === 'sendChatAction' && body.action === 'typing') {
+        channel.typing!.push(String(body.chat_id))
+        return json({ ok: true, result: true })
       }
       if (method === 'sendMessage') {
         await channel.beforeSend?.()

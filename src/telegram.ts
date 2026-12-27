@@ -57,6 +57,10 @@ export function telegram({ botToken }: { botToken: string }, fetch: typeof globa
       const sent = await call('sendMessage', { chat_id: to.channelClientId, text: text.slice(0, MAX_TEXT_LENGTH) })
       return channelMessageId(from, sent.message_id)
     },
+
+    async showTyping(to) {
+      await call('sendChatAction', { chat_id: to.channelClientId, action: 'typing' })
+    },
   }
 }
 
