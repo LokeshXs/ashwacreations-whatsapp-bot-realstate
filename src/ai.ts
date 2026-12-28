@@ -27,6 +27,8 @@ export type AiRequest = {
   /** Oldest first, ending with the message to answer. */
   history: ChatMessage[]
   tools: Record<string, AiTool>
+  /** What we have saved about the Client. It's kept out of the instructions, as it comes from them. */
+  aboutClient?: string
 }
 
 /** Returns the reply, or throws if there isn't a usable one. */
@@ -35,12 +37,15 @@ export type Ai = (request: AiRequest) => Promise<string>
 export function createAi({ provider, model, apiKey }: AiConfig): Ai {
   const languageModel = provider === 'openai' ? createOpenAI({ apiKey })(model) : createAnthropic({ apiKey })(model)
 
-  return async ({ instructions, history, tools }) => {
+  return async ({ instructions, history, tools, aboutClient }) => {
     const failures: unknown[] = []
     const { text, finishReason } = await generateText({
       model: languageModel,
       instructions,
-      messages: history.map(({ from, text }) => ({ role: from === 'client' ? 'user' : 'assistant', content: text })),
+      messages: [
+        ...(aboutClient ? [{ role: 'user' as const, content: `(Saved from earlier messages of this client: ${aboutClient})` }] : []),
+        ...history.map(({ from, text }) => ({ role: from === 'client' ? ('user' as const) : ('assistant' as const), content: text })),
+      ],
       tools: Object.fromEntries(
         Object.entries(tools).map(([name, { description, input, run }]) => {
           const execute = (value: unknown) =>

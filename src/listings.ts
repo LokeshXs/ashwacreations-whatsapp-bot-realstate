@@ -215,6 +215,8 @@ export async function findAreas(db: Pick<Database, 'selectDistinct'>, agencyId: 
   return names.filter((name, i) => names.findIndex((other) => isSameArea(name, other)) === i)
 }
 
+export const rupees = (amount: number) => `₹${amount.toLocaleString('en-IN')}`
+
 const { id: _id, agencyId: _agencyId, hidden: _hidden, ...listingColumns } = getTableColumns(listings)
 
 /** The Agency's homes that match everything the Client wants, cheapest first. */
@@ -244,7 +246,7 @@ export async function findClosest(db: Pick<Database, 'select'>, agencyId: number
 /** The Agency's Listing with this code, even if it's hidden. "A101" finds A-101, unless it could be another home too. */
 export async function findListing(db: Pick<Database, 'select'>, agencyId: number, code: string) {
   const found = await db
-    .select({ listing: listingColumns, hidden: listings.hidden })
+    .select({ id: listings.id, listing: listingColumns, hidden: listings.hidden })
     .from(listings)
     .where(
       and(

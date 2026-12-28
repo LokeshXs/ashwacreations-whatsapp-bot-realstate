@@ -175,7 +175,7 @@ export function fakeWhatsApp(port: number) {
       message(client, 901, { type: 'reaction', reaction: { message_id: 'wamid.out', emoji: '👍' } }),
     ],
     async fetch(url: string | URL | Request, init?: RequestInit) {
-      if (!String(url).endsWith(`/${channel.address}/messages`)) return json({ error: { message: 'Unknown path', code: 100 } }, 404)
+      if (![channel.address, 'another-address'].some((address) => String(url).endsWith(`/${address}/messages`))) return json({ error: { message: 'Unknown path', code: 100 } }, 404)
       if (new Headers(init?.headers).get('authorization') !== 'Bearer test-access-token') return json({ error: { message: 'Bad token', code: 190 } }, 401)
       const request = JSON.parse(String(init?.body))
       const to = request.to ?? request.recipient

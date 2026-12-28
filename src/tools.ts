@@ -1,7 +1,19 @@
 import { z } from 'zod'
 import type { AiTool } from './ai.ts'
 import type { Database } from './db.ts'
-import { BEDROOMS, findClosest, findListing, isSameArea, LABELS, MIN_PRICE, parseCode, searchListings, type Listing } from './listings.ts'
+import { saveInterest, saveName, saveNeed, type Client } from './leads.ts'
+import {
+  BEDROOMS,
+  findClosest,
+  findListing,
+  isSameArea,
+  LABELS,
+  MIN_PRICE,
+  parseCode,
+  rupees,
+  searchListings,
+  type Listing,
+} from './listings.ts'
 import { offer } from './schema.ts'
 
 const HOMES_AT_A_TIME = 3
@@ -13,18 +25,36 @@ const aiTool = <Input>(description: string, input: z.ZodType<Input>, run: (input
   run,
 })
 
-/**
- * What the AI can do while answering a Client of this Agency. The Agency is never something the AI chooses.
- * `attachPhotos` sets the photos to send with the reply. The tools send nothing, as the reply may still be retried.
- */
-export function toolsFor(db: Database, agencyId: number, areas: string[], attachPhotos: (links: string[]) => void): Record<string, AiTool> {
+const bedrooms = z.array(z.number().min(BEDROOMS.min).max(BEDROOMS.max))
+const budgetIn = 'The most they would pay, in rupees, per month for rent. 25k is 25000, 50 lakh is 5000000 and 1.2 cr is 12000000.'
+const isTooLow = (budget: number, offer: Listing['offer']) => budget < MIN_PRICE[offer]
+const BUDGET_TOO_LOW = { problem: 'The budget must be the full amount in rupees' }
+
+/** Postgres can't store NUL. */
+const clean = (text: string) => text.replaceAll('\0', '').trim().replace(/\s+/g, ' ').slice(0, 100)
+
+/** What goes along with the AI's reply once it is sent. The tools send nothing, as the reply may still be retried. */
+export type Extras = { photoLinks: string[]; asksName: boolean }
+
+/** What the AI can do while answering this Client. The Client and their Agency are never something the AI chooses. */
+export function toolsFor(db: Database, client: Client, areas: string[], now: Date, extras: Extras): Record<string, AiTool> {
+  const { agencyId } = client
+  let nameKnown = client.name !== null
   let photosOf: string | undefined
 
   async function findOffered(code: string): Promise<{ home?: Listing; problem?: string }> {
     const found = await findListing(db, agencyId, parseCode(code))
     if (!found) return { problem: 'There is no home with this listing code' }
+    await saveInterest(db, client.id, found.id, now)
     if (found.hidden) return { problem: 'This home is no longer available' }
     return { home: found.listing }
+  }
+
+  /** Added to a tool's answer at a good moment to ask for the name, if the Client was never asked. */
+  function askName() {
+    if (nameKnown || client.nameAskedAt) return {}
+    extras.asksName = true
+    return { askName: 'You do not know their name yet. End this reply by asking for it, and ask nothing else.' }
   }
 
   return {
@@ -33,27 +63,20 @@ export function toolsFor(db: Database, agencyId: number, areas: string[], attach
       z.object({
         offer: z.enum(offer.enumValues).describe('sale if they want to buy'),
         areas: z.array(z.string()).min(1).describe('Copied exactly from the list of areas in your instructions'),
-        bedrooms: z.array(z.number().min(BEDROOMS.min).max(BEDROOMS.max)).min(1).describe('2 BHK is 2'),
-        budget: z
-          .int()
-          .positive()
-          .nullable()
-          .describe(
-            'The most they would pay, in rupees, per month for rent. 25k is 25000, 50 lakh is 5000000 and 1.2 cr is 12000000. Null only if they said that any price is fine',
-          ),
+        bedrooms: bedrooms.min(1).describe('2 BHK is 2'),
+        budget: z.int().positive().nullable().describe(`${budgetIn} Null only if they said that any price is fine`),
         alreadyShown: z.array(z.string()).describe('When they ask for more: the listing codes of the homes already shown. Otherwise empty'),
       }),
       async ({ offer, budget, alreadyShown, ...wanted }) => {
         const unknown = wanted.areas.filter((area) => !areas.some((known) => isSameArea(known, area)))
         if (unknown.length > 0) return { problem: `Not in the list of areas: ${unknown.join('; ')}` }
-        if (budget !== null && budget < MIN_PRICE[offer]) {
-          return { problem: 'The budget must be the full amount in rupees' }
-        }
+        if (budget !== null && isTooLow(budget, offer)) return BUDGET_TOO_LOW
         const need = { ...wanted, offer, budget }
+        await saveNeed(db, client.id, { ...need, budget: budget ?? 'any' }, now)
         const matching = await searchListings(db, agencyId, need)
         if (matching.length > 0) {
           const { next, notShownYet } = nextHomes(matching, alreadyShown)
-          return { matching: matching.length, homes: next.map(describe), notShownYet }
+          return { matching: matching.length, homes: next.map(describe), notShownYet, ...askName() }
         }
         const closest = await findClosest(db, agencyId, need)
         const { next, notShownYet } = nextHomes(closest, alreadyShown)
@@ -61,7 +84,7 @@ export function toolsFor(db: Database, agencyId: number, areas: string[], attach
           ...describe(home),
           'Not an exact match': `${rupees(home.price - budget!)} over budget`,
         }))
-        return { matching: 0, homes: [], closest: closest.length, closestOptions, notShownYet }
+        return { matching: 0, homes: [], closest: closest.length, closestOptions, notShownYet, ...askName() }
       },
     ),
     get_home: aiTool(
@@ -69,7 +92,7 @@ export function toolsFor(db: Database, agencyId: number, areas: string[], attach
       z.object({ code: z.string().describe('The listing code') }),
       async ({ code }) => {
         const { problem, home } = await findOffered(code)
-        return home ? describe(home) : { problem }
+        return home ? { ...describe(home), ...askName() } : { problem }
       },
     ),
     send_photos: aiTool(
@@ -78,13 +101,46 @@ export function toolsFor(db: Database, agencyId: number, areas: string[], attach
       async ({ code }) => {
         const { problem, home } = await findOffered(code)
         if (!home) return { problem }
-        if (home.photoLinks.length === 0) return { ...describe(home), photos: 'none, the agency has not given any' }
+        if (home.photoLinks.length === 0) return { ...describe(home), photos: 'none, the agency has not given any', ...askName() }
         if (photosOf !== undefined && photosOf !== home.code) {
           return { problem: `A reply can have photos of one home only, and this one has those of ${photosOf}` }
         }
         photosOf = home.code
-        attachPhotos(home.photoLinks.slice(0, MAX_PHOTOS))
-        return { ...describe(home), photos: 'sent right after your reply' }
+        extras.photoLinks = home.photoLinks.slice(0, MAX_PHOTOS)
+        return { ...describe(home), photos: 'sent right after your reply', ...askName() }
+      },
+    ),
+    save_need: aiTool(
+      'Saves what the client wants, when they have told you some of it but you cannot search yet, or want an area without homes. It replaces what was saved, so give everything they want as of now. search_homes saves it by itself.',
+      z.object({
+        offer: z.enum(offer.enumValues).nullable().describe('sale if they want to buy. Null if they have not said'),
+        areas: z.array(z.string()).describe('As in the list of areas in your instructions, or as they wrote it if it is not there. Empty if they have not said'),
+        bedrooms: bedrooms.describe('2 BHK is 2. Empty if they have not said'),
+        budget: z
+          .union([z.int().positive(), z.literal('any')])
+          .nullable()
+          .describe(`${budgetIn} "any" if they said that any price is fine. Null if they have not said`),
+      }),
+      async ({ areas, ...rest }) => {
+        const need = { ...rest, areas: areas.map(clean).filter(Boolean) }
+        if (!need.offer && need.areas.length === 0 && need.bedrooms.length === 0 && need.budget === null) {
+          return { problem: 'They have not said what they want yet' }
+        }
+        if (typeof need.budget === 'number' && isTooLow(need.budget, need.offer ?? 'rent')) return BUDGET_TOO_LOW
+        await saveNeed(db, client.id, need, now)
+        const isComplete = need.offer && need.areas.length > 0 && need.bedrooms.length > 0 && need.budget !== null
+        return { saved: true, ...(isComplete && askName()) }
+      },
+    ),
+    save_name: aiTool(
+      "Saves the client's own name, when they tell you.",
+      z.object({ name: z.string() }),
+      async ({ name }) => {
+        const cleaned = clean(name)
+        if (!cleaned) return { problem: 'The name is empty' }
+        await saveName(db, client.id, cleaned)
+        nameKnown = true
+        return { saved: true }
       },
     ),
   }
@@ -96,8 +152,6 @@ function nextHomes(found: Listing[], alreadyShown: string[]) {
   const next = left.slice(0, HOMES_AT_A_TIME)
   return { next, notShownYet: left.length - next.length }
 }
-
-const rupees = (amount: number) => `₹${amount.toLocaleString('en-IN')}`
 
 /** A Listing in words, so that the AI has nothing to work out or guess. */
 function describe({ photoLinks, ...home }: Listing) {

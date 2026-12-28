@@ -72,21 +72,29 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     return AI_REPLY
   }
   let useTools: ((request: AiRequest) => Promise<void>) | undefined
-  /** What the AI is told when it uses these tools, one after another, while answering a Client. */
-  const lookUp = async (...calls: [tool: string, input: object][]) => (await chatUsing(...calls)).results
+  /** What the AI is told when it uses these tools, one after another, while answering a Client. Asking for the name has its own tests. */
+  const lookUp = async (...calls: [tool: string, input: object][]) =>
+    (await chatUsing(...calls)).results.map((result) => {
+      if (typeof result === 'object') delete result.askName
+      return result
+    })
   const chatUsing = async (...calls: [tool: string, input: object][]) => {
     const client = newClient()
-    const results: any[] = []
+    return { client, results: await continueChat(client, 1, ...calls) }
+  }
+  const continueChat = async (client: string, messageId: number, ...calls: [tool: string, input: object][]) => {
+    let results: any[] = []
     useTools = async ({ tools, history }) => {
       if (!history.some((m) => m.text.includes(client))) return
+      results = [] // of the last try
       for (const [name, input] of calls) {
         const checked = tools[name]!.input.safeParse(input) // as the AI SDK does
         results.push(checked.success ? await tools[name]!.run(checked.data) : 'invalid')
       }
     }
-    await channel.deliver(channel.textMessage(client, 1, `Hi ${client}`))
+    await channel.deliver(channel.textMessage(client, messageId, `Hi ${client}`))
     await jobsDone()
-    return { client, results }
+    return results
   }
   /** Makes the AI wait before replying in chats containing this text, until the returned function is called. */
   const holdAi = (text: string) => {
@@ -143,6 +151,17 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
       `select a.name as agency, c.phone, m.direction, m.text, m.at
        from messages m join clients c on c.id = m.client_id join agencies a on a.id = c.agency_id
        where c.channel_client_id in ($1, 'IN.' || $1) order by m.id`,
+      [client],
+    )
+    return rows
+  }
+
+  /** What is saved about a person, once for each Agency they messaged. */
+  const savedAbout = async (client: string) => {
+    const { rows } = await saved.query(
+      `select a.name as agency, c.name, c.need, c.lead_since as "leadSince",
+         array(select l.code from client_listings cl join listings l on l.id = cl.listing_id where cl.client_id = c.id order by l.code) as "askedAbout"
+       from clients c join agencies a on a.id = c.agency_id where c.channel_client_id in ($1, 'IN.' || $1) order by c.id`,
       [client],
     )
     return rows
@@ -575,6 +594,85 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(photosTo(client)).toEqual(links(1, 3))
   })
 
+  const notALead = { agency: 'Sunrise Homes', name: null, need: null, leadSince: null, askedAbout: [] }
+
+  test('a Client becomes a Lead by stating a need, but not by saying Hi', async () => {
+    const { client: greeter } = await chatUsing()
+    expect(await savedAbout(greeter)).toEqual([notALead])
+
+    const partial = { offer: null, areas: ['Hadapsar'], bedrooms: [2], budget: null }
+    const { client } = await chatUsing(['save_need', partial])
+    expect(await savedAbout(client)).toEqual([{ ...notALead, need: partial, leadSince: NOW }])
+  })
+
+  test('a search saves the need, and a later one replaces it', async () => {
+    const { client } = await chatUsing(['save_need', { offer: 'sale', areas: [], bedrooms: [], budget: null }])
+    time = new Date(NOW.getTime() + 60_000)
+    await continueChat(client, 2, ['search_homes', { ...need, budget: null }])
+    expect((await savedAbout(client))[0]).toMatchObject({ need: { offer: 'rent', areas: ['Baner, Pune'], bedrooms: [2], budget: 'any' }, leadSince: NOW })
+    await continueChat(client, 3, ['search_homes', { ...need, areas: ['Wakad, Pune'], budget: 30000 }])
+    expect((await savedAbout(client))[0]).toMatchObject({ need: { offer: 'rent', areas: ['Wakad, Pune'], bedrooms: [2], budget: 30000 }, leadSince: NOW })
+  })
+
+  test('a need that says nothing, or has an impossible budget, is not saved', async () => {
+    const nothing = { offer: null, areas: [], bedrooms: [], budget: null }
+    const { client, results } = await chatUsing(
+      ['save_need', nothing],
+      ['save_need', { ...nothing, budget: 25 }],
+      ['search_homes', { ...need, budget: 25 }],
+      ['save_need', { ...nothing, areas: [' \0 '] }],
+    )
+    expect(results.map((r) => typeof r.problem)).toEqual(Array(4).fill('string'))
+    expect(await savedAbout(client)).toEqual([notALead])
+  })
+
+  test('the Listings a Client asked about are saved, and make them a Lead', async () => {
+    const { client } = await chatUsing(
+      ...['R-1', 'R-GONE', 'r1', 'X-1', 'R-999'].map((code): [string, object] => ['get_home', { code }]),
+      ['send_photos', { code: 'R-3' }],
+    )
+    expect(await savedAbout(client)).toEqual([{ ...notALead, leadSince: NOW, askedAbout: ['R-1', 'R-3', 'R-GONE'] }])
+  })
+
+  test('the name is asked for once, when homes are first shown', async () => {
+    const { client, results } = await chatUsing(['save_need', { offer: 'rent', areas: [], bedrooms: [], budget: null }])
+    expect(results[0]).not.toHaveProperty('askName')
+    channel.failNextSend = 'rejected' // so this reply is written again
+    expect((await continueChat(client, 2, ['search_homes', need]))[0].askName).toContain('name')
+    expect((await continueChat(client, 3, ['search_homes', need], ['get_home', { code: 'R-1' }])).some((r) => 'askName' in r)).toBe(false)
+  })
+
+  test('a name the Client gives is saved, and then never asked for', async () => {
+    const { client, results } = await chatUsing(['save_name', { name: '  Asha \0 Rao ' }], ['search_homes', need])
+    expect((await savedAbout(client))[0].name).toBe('Asha Rao')
+    expect(results[1]).not.toHaveProperty('askName')
+  })
+
+  test('a returning Client is asked if the saved need is still the same', async () => {
+    const { client } = await chatUsing(['save_name', { name: 'Asha' }], ['search_homes', { ...need, areas: ['Wakad, Pune'], budget: 21000 }])
+    time = new Date(NOW.getTime() + 23 * 3600_000)
+    await continueChat(client, 2)
+    time = new Date(NOW.getTime() + 48 * 3600_000)
+    await continueChat(client, 3)
+    await continueChat(client, 4)
+
+    const [first, sameDay, returned, after] = askedAbout(client)
+    expect(first!.aboutClient).toBeUndefined()
+    for (const { aboutClient } of [sameDay!, returned!, after!]) {
+      expect(aboutClient).toBe('Name: Asha. Wants: to rent, 2 BHK, in Wakad, Pune, up to ₹21,000 per month')
+    }
+    const asks = 'still looking for the same'
+    expect([first, sameDay, returned, after].map((r) => r!.instructions.includes(asks))).toEqual([false, false, true, false])
+    expect(returned!.instructions).not.toContain('Asha') // it comes from the Client
+  })
+
+  test('a returning Client without a saved need is not asked about one', async () => {
+    const { client } = await chatUsing()
+    time = new Date(NOW.getTime() + 48 * 3600_000)
+    await continueChat(client, 2)
+    expect(askedAbout(client)[1]!.instructions).not.toContain('still looking for the same')
+  })
+
   test('a retried reply covers all the messages', async () => {
     const client = newClient()
     failNextAiCall = true
@@ -696,6 +794,21 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
   }
 
   if (channel.name === 'whatsapp') {
+    test('the same person messaging two Agencies is two separate Clients', async () => {
+      const { client } = await chatUsing(['save_name', { name: 'Asha' }], ['search_homes', need])
+      useTools = undefined
+      await whatsapp.post(whatsapp.body({ messages: [whatsapp.textMessage(client, 2, `Hello ${client}`)] }, 'another-address'))
+      await jobsDone()
+
+      expect(await savedAbout(client)).toMatchObject([
+        { agency: 'Sunrise Homes', name: 'Asha', need: { offer: 'rent' }, leadSince: NOW },
+        { ...notALead, agency: 'Another Agency' },
+      ])
+      const request = askedAbout(client).at(-1)!
+      expect(request.aboutClient).toBeUndefined()
+      expect(request.history).toEqual([{ from: 'client', text: `Hello ${client}` }])
+    })
+
     const verify = (token: string) =>
       fetch(`${whatsapp.url}?hub.mode=subscribe&hub.challenge=1158201444&hub.verify_token=${token}`)
 

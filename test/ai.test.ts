@@ -123,3 +123,12 @@ test('an AI that keeps using tools is made to reply', async () => {
   openAiUsesTool(...Array(50).fill({ code: 'A-1' }))
   expect(await ai(withTool(async () => 'free'))).toBe('It is free.')
 })
+
+test('what is saved about the Client is sent as chat, not as one of our rules', async () => {
+  const sent = openAiAnswers({ type: 'output_text', text: 'Hi Asha', annotations: [] })
+  await ai({ ...request, aboutClient: 'Name: Asha' })
+
+  expect(sent().input[0]).toEqual({ role: 'developer', content: 'OUR RULES' })
+  expect(sent().input[1]).toMatchObject({ role: 'user', content: [{ text: expect.stringContaining('Name: Asha') }] })
+  expect(sent().input).toHaveLength(5)
+})

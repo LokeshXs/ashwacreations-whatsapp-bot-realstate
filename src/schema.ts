@@ -1,4 +1,5 @@
-import { bigint, boolean, integer, pgEnum, pgTable, primaryKey, real, text, timestamp, unique } from 'drizzle-orm/pg-core'
+import { bigint, boolean, integer, jsonb, pgEnum, pgTable, primaryKey, real, text, timestamp, unique } from 'drizzle-orm/pg-core'
+import type { SavedNeed } from './leads.ts'
 
 export const channel = pgEnum('channel', ['telegram', 'whatsapp'])
 export const direction = pgEnum('direction', ['in', 'out'])
@@ -32,6 +33,14 @@ export const clients = pgTable(
     channel: channel().notNull(),
     channelClientId: text('channel_client_id').notNull(),
     phone: text(),
+    /** As the Client gave it. */
+    name: text(),
+    /** The Bot asks for it once only. */
+    nameAskedAt: timestamp('name_asked_at', { withTimezone: true }),
+    /** What the Client wants now. Replaced when they change their mind. */
+    need: jsonb().$type<SavedNeed>(),
+    /** When they became a Lead. Null if they aren't one. */
+    leadSince: timestamp('lead_since', { withTimezone: true }),
   },
   (t) => [unique().on(t.agencyId, t.channel, t.channelClientId)],
 )
@@ -83,4 +92,14 @@ export const listings = pgTable(
     hidden: boolean().notNull().default(false),
   },
   (t) => [unique().on(t.agencyId, t.code)],
+)
+
+/** The Listings a Client asked about. */
+export const clientListings = pgTable(
+  'client_listings',
+  {
+    clientId: integer('client_id').notNull().references(() => clients.id),
+    listingId: integer('listing_id').notNull().references(() => listings.id),
+  },
+  (t) => [primaryKey({ columns: [t.clientId, t.listingId] })],
 )

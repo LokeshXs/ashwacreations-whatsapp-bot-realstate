@@ -7,10 +7,11 @@ import { isConnectionLost, NotSentError, type Channel, type IncomingMessage, typ
 import type { ReplyTimes } from './config.ts'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { instructionsFor } from './instructions.ts'
+import { describeClient, type Client } from './leads.ts'
 import { findAreas } from './listings.ts'
 import { logError } from './log.ts'
 import { agencies, agencyChannels, clients, messages } from './schema.ts'
-import { toolsFor } from './tools.ts'
+import { toolsFor, type Extras } from './tools.ts'
 
 // There is no text to tell the Client's language from, so it is in English and Hinglish.
 export const ASK_TO_TYPE =
@@ -23,6 +24,9 @@ const photosFailed = (officePhone: string | null) =>
 
 /** Dropped connections are retried only this long, so that the job finishes before it expires. */
 const RETRY_PHOTOS_FOR_MS = 8000
+
+/** After a silence this long, a Client may want something else than before. */
+const RETURNING_AFTER_MS = 24 * 3600_000
 
 /** Keeps the size and cost of an AI call steady in a long chat. */
 const HISTORY_LIMIT = 50
@@ -125,18 +129,19 @@ export async function startConversations(
   async function reply(clientId: number) {
     const unanswered = await dueMessages(clientId)
     if (unanswered.length === 0) return
-    const [client] = await db
+    const [chat] = await db
       .select({
         to: { channelClientId: clients.channelClientId, phone: clients.phone },
         address: agencyChannels.address,
         agency: agencies,
+        client: clients,
       })
       .from(clients)
       .innerJoin(agencies, eq(agencies.id, clients.agencyId))
       .innerJoin(agencyChannels, and(eq(agencyChannels.agencyId, clients.agencyId), eq(agencyChannels.channel, clients.channel)))
       .where(eq(clients.id, clientId))
-    if (!client) return
-    const { text, photoLinks } = await composeReply(clientId, client, unanswered)
+    if (!chat) return
+    const { text, photoLinks, asksName } = await composeReply(chat, unanswered)
     const messageIds = unanswered.map((m) => m.id)
 
     // Recorded before sending, so that a retry can't send it twice.
@@ -158,7 +163,7 @@ export async function startConversations(
     let channelMessageId
     let unsure: unknown
     try {
-      channelMessageId = await channel.send(client.address, client.to, text)
+      channelMessageId = await channel.send(chat.address, chat.to, text)
     } catch (error) {
       // After any other error the reply may have arrived. A missing reply is better than a repeated one.
       if (error instanceof NotSentError) {
@@ -167,8 +172,9 @@ export async function startConversations(
       }
       unsure = error
     }
-    // Before anything else can fail, as the reply says that they are coming and the job isn't repeated.
-    if (photoLinks.length > 0) await sendPhotos(clientId, client, photoLinks)
+    if (asksName) await db.update(clients).set({ nameAskedAt: now() }).where(eq(clients.id, clientId))
+    // Before the unsure delivery is reported, as the reply says that they are coming and the job isn't repeated.
+    if (photoLinks.length > 0) await sendPhotos(clientId, chat, photoLinks)
     if (unsure) throw unsure
     await db.update(messages).set({ channelMessageId }).where(eq(messages.id, replyId))
   }
@@ -205,35 +211,37 @@ export async function startConversations(
   }
 
   async function composeReply(
-    clientId: number,
-    { agency, to }: { agency: Agency; to: { channelClientId: string } },
+    { agency, client, to }: { agency: Agency; client: Client; to: { channelClientId: string } },
     unanswered: SavedMessage[],
-  ): Promise<{ text: string; photoLinks: string[] }> {
+  ): Promise<Extras & { text: string }> {
+    const extras: Extras = { photoLinks: [], asksName: false }
     // Ordered by when they were answered, as a message can arrive while the reply to earlier ones is worked on.
     const earlier = await db
-      .select({ direction: messages.direction, text: messages.text })
+      .select({ direction: messages.direction, text: messages.text, at: messages.at })
       .from(messages)
-      .where(and(eq(messages.clientId, clientId), or(eq(messages.direction, 'out'), isNotNull(messages.answeredAt))))
+      .where(and(eq(messages.clientId, client.id), or(eq(messages.direction, 'out'), isNotNull(messages.answeredAt))))
       .orderBy(desc(sql`coalesce(${messages.answeredAt}, ${messages.at})`), desc(messages.id))
       .limit(HISTORY_LIMIT)
     const isFirstReply = !earlier.some((m) => m.direction === 'out')
     if (unanswered.every((m) => m.text === null)) {
       const text = isFirstReply ? `Hi, I'm the automated assistant of ${agency.name}. ${ASK_TO_TYPE}` : ASK_TO_TYPE
-      return { text, photoLinks: [] }
+      return { text, ...extras }
     }
+    const lastAt = earlier[0]?.at
+    const isReturning = lastAt !== undefined && now().getTime() - lastAt.getTime() > RETURNING_AFTER_MS
     const history = [...earlier.reverse(), ...unanswered].map(({ direction, text }) => ({
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
     const areas = await findAreas(db, agency.id)
-    let photoLinks: string[] = []
     const stopTyping = keepTyping(to)
     const text = await ai({
-      instructions: instructionsFor(agency, areas, isFirstReply),
+      instructions: instructionsFor(agency, areas, { isFirstReply, checkNeed: isReturning && client.need !== null }),
       history,
-      tools: toolsFor(db, agency.id, areas, (links) => (photoLinks = links)),
+      tools: toolsFor(db, client, areas, now(), extras),
+      aboutClient: describeClient(client),
     }).finally(stopTyping)
-    return { text: unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text, photoLinks }
+    return { text: unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text, ...extras }
   }
 
   /** Shows that the Bot is typing until the returned function is called. A failure must not stop the reply. */

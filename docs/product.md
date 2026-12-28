@@ -83,12 +83,12 @@ The Bot waits 5 seconds after the Client's last message, then replies once to al
 ### Saving leads
 
 - A Client becomes a Lead once they say what they're looking for, or show interest in a specific listing. "Hi" alone is not a Lead.
-- WhatsApp gives us the phone number. The Bot asks for the Client's name once, and carries on if they don't give it.
+- WhatsApp gives us the phone number. The Bot asks for the Client's name once, when it first shows them homes, and carries on if they don't give it.
 - Saving a Lead does not alert an Agent by itself.
 
 ### Returning Clients
 
-- When a Client comes back days or weeks later, the Bot remembers what they wanted and checks whether it's still the same.
+- When a Client comes back after more than a day, the Bot remembers what they wanted and checks whether it's still the same.
 - Each Client has one current need, updated when they change their mind. If they ask for two different things, the Lead shows the latest one. The full chat is still stored.
 
 ### Sharing leads with the Agency
