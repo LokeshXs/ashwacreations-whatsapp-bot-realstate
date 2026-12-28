@@ -1,20 +1,7 @@
 import { z } from 'zod'
-import type { Agency } from './agencies.ts'
 import type { AiTool } from './ai.ts'
 import type { Database } from './db.ts'
-import {
-  BEDROOMS,
-  findClosest,
-  findListing,
-  includesArea,
-  LABELS,
-  MIN_PRICE,
-  parseCode,
-  searchListings,
-  type Areas,
-  type ClosestOption,
-  type Listing,
-} from './listings.ts'
+import { BEDROOMS, findClosest, findListing, isSameArea, LABELS, MIN_PRICE, parseCode, searchListings, type Listing } from './listings.ts'
 import { offer } from './schema.ts'
 
 const HOMES_AT_A_TIME = 3
@@ -26,14 +13,13 @@ const aiTool = <Input>(description: string, input: z.ZodType<Input>, run: (input
 })
 
 /** What the AI can do while answering a Client of this Agency. The Agency is never something the AI chooses. */
-export function toolsFor(db: Database, agency: Agency, areas: Areas): Record<string, AiTool> {
-  const knownAreas = [...areas.withHomes, ...areas.withoutHomes]
+export function toolsFor(db: Database, agencyId: number, areas: string[]): Record<string, AiTool> {
   return {
     search_homes: aiTool(
       'Finds homes that match everything the client wants, cheapest first, or the closest options if none do. Use it only once the client has told you all of it.',
       z.object({
         offer: z.enum(offer.enumValues).describe('sale if they want to buy'),
-        areas: z.array(z.string()).min(1).describe('Copied exactly from the lists of areas in your instructions'),
+        areas: z.array(z.string()).min(1).describe('Copied exactly from the list of areas in your instructions'),
         bedrooms: z.array(z.number().min(BEDROOMS.min).max(BEDROOMS.max)).min(1).describe('2 BHK is 2'),
         budget: z
           .int()
@@ -45,27 +31,31 @@ export function toolsFor(db: Database, agency: Agency, areas: Areas): Record<str
         alreadyShown: z.array(z.string()).describe('When they ask for more: the listing codes of the homes already shown. Otherwise empty'),
       }),
       async ({ offer, budget, alreadyShown, ...wanted }) => {
-        const unknown = wanted.areas.filter((area) => !includesArea(knownAreas, area))
+        const unknown = wanted.areas.filter((area) => !areas.some((known) => isSameArea(known, area)))
         if (unknown.length > 0) return { problem: `Not in the list of areas: ${unknown.join('; ')}` }
         if (budget !== null && budget < MIN_PRICE[offer]) {
           return { problem: 'The budget must be the full amount in rupees' }
         }
         const need = { ...wanted, offer, budget }
-        const matching = await searchListings(db, agency.id, need)
+        const matching = await searchListings(db, agencyId, need)
         if (matching.length > 0) {
-          const { next, notShownYet } = nextHomes(matching.map((home) => ({ home })), alreadyShown)
-          return { matching: matching.length, homes: next.map(({ home }) => describe(home)), notShownYet }
+          const { next, notShownYet } = nextHomes(matching, alreadyShown)
+          return { matching: matching.length, homes: next.map(describe), notShownYet }
         }
-        const closest = await findClosest(db, agency, need)
+        const closest = await findClosest(db, agencyId, need)
         const { next, notShownYet } = nextHomes(closest, alreadyShown)
-        return { matching: 0, homes: [], closest: closest.length, closestOptions: next.map(describeOption), notShownYet }
+        const closestOptions = next.map((home) => ({
+          ...describe(home),
+          'Not an exact match': `${rupees(home.price - budget!)} over budget`,
+        }))
+        return { matching: 0, homes: [], closest: closest.length, closestOptions, notShownYet }
       },
     ),
     get_home: aiTool(
       'Looks up one home: whether it is still available, and all its details.',
       z.object({ code: z.string().describe('The listing code') }),
       async ({ code }) => {
-        const found = await findListing(db, agency.id, parseCode(code))
+        const found = await findListing(db, agencyId, parseCode(code))
         if (!found) return { problem: 'There is no home with this listing code' }
         if (found.hidden) return { problem: 'This home is no longer available' }
         return describe(found.listing)
@@ -74,9 +64,9 @@ export function toolsFor(db: Database, agency: Agency, areas: Areas): Record<str
   }
 }
 
-function nextHomes<T extends { home: Listing }>(found: T[], alreadyShown: string[]) {
+function nextHomes(found: Listing[], alreadyShown: string[]) {
   const shown = alreadyShown.map(parseCode)
-  const left = found.filter(({ home }) => !shown.includes(home.code))
+  const left = found.filter((home) => !shown.includes(home.code))
   const next = left.slice(0, HOMES_AT_A_TIME)
   return { next, notShownYet: left.length - next.length }
 }
@@ -94,9 +84,3 @@ function describe({ photoLinks, ...home }: Listing) {
     Object.entries(details).map(([field, value]) => [LABELS[field as keyof Listing], value ?? 'not known']),
   )
 }
-
-const describeOption = (option: ClosestOption) => ({
-  ...describe(option.home),
-  'Not an exact match':
-    'nearbyArea' in option ? `In ${option.nearbyArea}, which is nearby` : `${rupees(option.overBudgetBy)} over budget`,
-})

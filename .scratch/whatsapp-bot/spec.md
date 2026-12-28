@@ -94,7 +94,7 @@ Version 1 launches with one pilot Agency, on a design that lets more Agencies be
 53. As the operator, I want to switch AI model or provider with a setting, so that I'm not tied to one company.
 54. As the operator, I want a repeatable test of the real AI on sample chats, so that I can judge a model before clients use it.
 55. As the operator, I want to pull 50 random chats a week, so that I can measure the pilot's targets.
-56. As the operator, I want each Agency's working hours, facts, nearby areas and Agent number to be settings, so that adding an Agency needs no code change.
+56. As the operator, I want each Agency's working hours, facts and Agent number to be settings, so that adding an Agency needs no code change.
 
 ## Building on Telegram first
 
@@ -154,7 +154,7 @@ The Meta app isn't available yet and there is no VPS, so the Bot runs on Telegra
 ### Search rules
 
 - Exact match: same sale/rent type, area and bedrooms, at or under budget.
-- Closest match, used only when there is no exact match: up to 10% over budget, or in an area the Agency has listed as nearby. Sale and rent are never mixed.
+- Closest match, used only when there is no exact match: up to 10% over budget. Sale and rent are never mixed.
 - Up to 3 homes are shown at a time.
 - Hidden Listings are never offered. A Client who asks about one by code is told it's no longer available.
 
@@ -178,7 +178,7 @@ The Meta app isn't available yet and there is no VPS, so the Bot runs on Telegra
 
 ### Data stored
 
-- **Agency**: name, WhatsApp number, working hours and days, Agent's number, facts, nearby areas.
+- **Agency**: name, WhatsApp number, working hours and days, Agent's number, facts.
 - **Listing**: the template columns, plus whether it is hidden.
 - **Client**: phone number, name if given, current need, and when they became a Lead.
 - **Message**: WhatsApp ID, direction, text, time, and whether it has been answered.
@@ -214,6 +214,7 @@ There is no prior art: this is the first code in the repository.
 - Understanding voice notes (first to add after version 1), photos and documents
 - Spoken replies
 - Follow-up campaigns
+- Homes in nearby areas (see "Planned for later" in `docs/product.md`)
 - Agents replying inside the Bot's chat, and pausing the Bot
 - Sharing alerts between several Agents
 - The agent-side bot and agent dashboard for maintaining Listings
@@ -229,7 +230,7 @@ There is no prior art: this is the first code in the repository.
 - Move Supabase to the Pro plan, because Free can pause and has no backups.
 - Pass the AI test.
 - The Agency registers a new number under its own Meta business account, and the alert template is approved. Start early, as the time this takes isn't in our control. Use Meta's test number until then.
-- Confirm the Agency's working hours and days, facts, nearby areas and Agent.
+- Confirm the Agency's working hours and days, facts and Agent.
 
 ### Agreed with the Agency
 

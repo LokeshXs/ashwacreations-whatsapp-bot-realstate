@@ -1,4 +1,4 @@
-import { bigint, boolean, integer, jsonb, pgEnum, pgTable, primaryKey, real, text, timestamp, unique } from 'drizzle-orm/pg-core'
+import { bigint, boolean, integer, pgEnum, pgTable, primaryKey, real, text, timestamp, unique } from 'drizzle-orm/pg-core'
 
 export const channel = pgEnum('channel', ['telegram', 'whatsapp'])
 export const direction = pgEnum('direction', ['in', 'out'])
@@ -11,8 +11,6 @@ export const agencies = pgTable('agencies', {
   officePhone: text('office_phone'),
   /** What the Bot may tell Clients about the Agency, such as its address and opening hours. */
   facts: text(),
-  /** Groups of areas that are near each other, each named as "Area, City". */
-  nearbyAreas: jsonb('nearby_areas').$type<string[][]>().notNull().default([]),
 })
 
 /** The Telegram bot or WhatsApp number an Agency receives messages on. */

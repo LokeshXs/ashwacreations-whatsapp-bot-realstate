@@ -77,8 +77,7 @@ The Bot waits 5 seconds after the Client's last message, then replies once to al
 ### When nothing matches
 
 - The Bot says clearly that there is no exact match, then offers the closest options.
-- "Closest" means up to 10% over budget, or in a nearby area. The Bot never switches between sale and rent.
-- The Agency gives us a list of which areas are near each other. The Bot does not guess.
+- "Closest" means up to 10% over budget. The Bot never switches between sale and rent.
 - If nothing is close either, the Bot offers to connect an Agent, and alerts the Agent if the Client accepts.
 
 ### Saving leads
@@ -203,6 +202,12 @@ These will replace the Excel/Sheet as the way to maintain listings:
 - **Agent dashboard**: Agents add and update listings on a web page.
 
 Also possible with the dashboard: Agents replying inside the Bot's chat, with the Bot paused while they do.
+
+Also planned: **homes in nearby areas** when nothing matches, or when the Agency has no homes in the area a Client asks for. The Bot should work out which areas are nearby from a map, not guess or need a list from the Agency. What we found on 28 December 2026:
+
+- OpenStreetMap's free lookup (Nominatim) knew most of our Pune areas. It allows one lookup per second, requires us to save the results, and must be credited. Google lets us keep locations for only 30 days, with a narrow exception.
+- Areas within 5 km in a straight line looked sensible: Baner has Aundh and Balewadi, and Wakad has Balewadi and Hinjawadi.
+- Accept only real localities as a match. "Hinjewadi" matched a flyover in Wakad, while "Hinjawadi" matched the right place.
 
 ## Open questions
 
