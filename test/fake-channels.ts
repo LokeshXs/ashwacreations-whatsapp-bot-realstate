@@ -12,7 +12,7 @@ export type FakeChannel = {
   phoneOf(client: string): string | null
   fetch: typeof fetch
   sent: Sent[]
-  /** A photo whose link contains "broken" is refused. */
+  /** The link decides what happens: "broken" is refused, "slow" never gets an answer, and "gateway" is sent but answered with an error. */
   photos: { to: string; link: string }[]
   /** The Clients who were shown that the Bot is typing, once for each time. Telegram only. */
   typing?: string[]
@@ -29,6 +29,9 @@ export type FakeChannel = {
 const AT = 1_790_000_000 // 2026-09-21T14:13:20Z
 
 const WHATSAPP_NUMBER = '106540352242922'
+
+const neverAnswers = (signal?: AbortSignal | null) =>
+  new Promise<never>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)))
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 
@@ -89,7 +92,9 @@ export function fakeTelegram(): FakeChannel {
         if (body.photo.includes('broken')) {
           return json({ ok: false, error_code: 400, description: 'Bad Request: failed to get HTTP URL content' }, 400)
         }
+        if (body.photo.includes('slow')) return neverAnswers(init?.signal)
         channel.photos.push({ to: String(body.chat_id), link: body.photo })
+        if (body.photo.includes('gateway')) return new Response('Bad Gateway', { status: 502 })
         return json({ ok: true, result: { message_id: 200_000 + channel.photos.length, date: AT, chat: { id: body.chat_id, type: 'private' } } })
       }
       if (method === 'sendMessage') {
@@ -166,7 +171,9 @@ export function fakeWhatsApp(port: number) {
       const to = request.to ?? request.recipient
       if (request.type === 'image') {
         if (request.image.link.includes('broken')) return json({ error: { message: 'Media upload error', code: 131053 } }, 400)
+        if (request.image.link.includes('slow')) return neverAnswers(init?.signal)
         channel.photos.push({ to, link: request.image.link })
+        if (request.image.link.includes('gateway')) return new Response('Bad Gateway', { status: 502 })
         return json({ messaging_product: 'whatsapp', contacts: [{ input: to, wa_id: to }], messages: [{ id: `wamid.photo.${channel.photos.length}` }] })
       }
       await channel.beforeSend?.()

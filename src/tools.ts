@@ -20,7 +20,7 @@ const aiTool = <Input>(description: string, input: z.ZodType<Input>, run: (input
 export function toolsFor(db: Database, agencyId: number, areas: string[], attachPhotos: (links: string[]) => void): Record<string, AiTool> {
   let photosOf: string | undefined
 
-  async function findOffered(code: string): Promise<{ home: Listing; problem?: never } | { home?: never; problem: string }> {
+  async function findOffered(code: string): Promise<{ home?: Listing; problem?: string }> {
     const found = await findListing(db, agencyId, parseCode(code))
     if (!found) return { problem: 'There is no home with this listing code' }
     if (found.hidden) return { problem: 'This home is no longer available' }
@@ -78,7 +78,7 @@ export function toolsFor(db: Database, agencyId: number, areas: string[], attach
       async ({ code }) => {
         const { problem, home } = await findOffered(code)
         if (!home) return { problem }
-        if (home.photoLinks.length === 0) return { problem: 'The agency has given no photos of this home' }
+        if (home.photoLinks.length === 0) return { ...describe(home), photos: 'none, the agency has not given any' }
         if (photosOf !== undefined && photosOf !== home.code) {
           return { problem: `A reply can have photos of one home only, and this one has those of ${photosOf}` }
         }

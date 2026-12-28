@@ -21,9 +21,6 @@ const photosFailed = (officePhone: string | null) =>
     ? `Sorry, the photos could not be sent. Please contact our office for them: ${officePhone}. / Maaf kijiye, photos nahi bhej paaye. Kripya hamare office se sampark karein.`
     : 'Sorry, the photos could not be sent. / Maaf kijiye, photos nahi bhej paaye.'
 
-/** Photos not started by then are skipped, so that the job finishes before it expires. */
-const PHOTOS_WITHIN_MS = 10_000
-
 /** Keeps the size and cost of an AI call steady in a long chat. */
 const HISTORY_LIMIT = 50
 
@@ -46,7 +43,8 @@ export async function startConversations(
 ) {
   // One queue per channel, so that switching channel doesn't send one channel's replies through the other.
   const queue = `replies-${channel.name}`
-  // A job cut off by losing the database restarts when it expires. That must be longer than an AI call, a send and `release`.
+  // A job cut off by losing the database restarts when it expires. That must be longer than an AI call, a send and `release`,
+  // and than an AI call, a send, 5 photos and the message that they failed.
   // The delay is capped because a job waiting for its retry takes the place of newer jobs' retries. This tries for about 30 minutes.
   const options = { retryLimit: 60, retryDelay: 1, retryBackoff: true, retryDelayMax: 30, expireInSeconds: 90 }
   // 'stately' allows each Client, by singletonKey, one job per state: queued, waiting for a retry, and running.
@@ -155,15 +153,21 @@ export async function startConversations(
     })
 
     let channelMessageId
+    let unsure: unknown
     try {
       channelMessageId = await channel.send(client.address, client.to, text)
     } catch (error) {
       // After any other error the reply may have arrived. A missing reply is better than a repeated one.
-      if (error instanceof NotSentError) await release(messageIds, replyId)
-      throw error
+      if (error instanceof NotSentError) {
+        await release(messageIds, replyId)
+        throw error
+      }
+      unsure = error
     }
-    await db.update(messages).set({ channelMessageId }).where(eq(messages.id, replyId))
+    // Before anything else can fail, as the reply says that they are coming and the job isn't repeated.
     if (photoLinks.length > 0) await sendPhotos(clientId, client, photoLinks)
+    if (unsure) throw unsure
+    await db.update(messages).set({ channelMessageId }).where(eq(messages.id, replyId))
   }
 
   /** One message per photo, as a link that doesn't work could fail a whole album. */
@@ -172,18 +176,17 @@ export async function startConversations(
     { address, to, agency }: { address: string; to: Recipient; agency: Agency },
     links: string[],
   ) {
-    const deadline = Date.now() + PHOTOS_WITHIN_MS
-    let sent = 0
+    let refused = 0
     for (const link of links) {
-      if (Date.now() > deadline) break
       try {
         await channel.sendPhoto(address, to, link)
-        sent++
       } catch (error) {
+        // After any other error the photo may have arrived.
+        if (error instanceof NotSentError) refused++
         logError(`Sending the photo ${link} failed:`, error)
       }
     }
-    if (sent > 0) return
+    if (refused < links.length) return
     const text = photosFailed(agency.officePhone)
     const channelMessageId = await channel.send(address, to, text)
     await db.insert(messages).values({ clientId, direction: 'out', channelMessageId, text, at: now() })

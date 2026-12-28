@@ -21,11 +21,14 @@ export type Channel = {
   stop(): Promise<void>
   /** Returns the channel's ID for the sent message. Throws NotSentError only if it certainly wasn't sent. */
   send(from: string, to: Recipient, text: string): Promise<string>
-  /** The channel fetches the photo from the link itself. */
+  /** The channel fetches the photo from the link itself. Throws like `send`. */
   sendPhoto(from: string, to: Recipient, link: string): Promise<void>
   /** Shows the Client that the Bot is typing, for about 5 seconds or until a message is sent. */
   showTyping?(to: { channelClientId: string }): Promise<void>
 }
+
+/** Short, as one slow link holds up the other photos and the Client's next reply. */
+export const PHOTO_TIMEOUT_MS = 5000
 
 export class NotSentError extends Error {}
 

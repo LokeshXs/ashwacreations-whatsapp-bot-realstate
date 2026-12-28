@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
 import express from 'express'
-import { postJson, type Channel, type IncomingMessage, type Recipient } from './channel.ts'
+import { PHOTO_TIMEOUT_MS, postJson, type Channel, type IncomingMessage, type Recipient } from './channel.ts'
 import type { ChannelConfig } from './config.ts'
 import { logError } from './log.ts'
 
@@ -19,7 +19,7 @@ type WhatsAppConfig = Extract<ChannelConfig, { name: 'whatsapp' }>
 
 export function whatsapp(config: WhatsAppConfig, fetch: typeof globalThis.fetch): Channel {
   let server: Server | undefined
-  const sendMessage = async (from: string, to: Recipient, content: object) => {
+  const sendMessage = async (from: string, to: Recipient, content: object, signal?: AbortSignal) => {
     const answer = await postJson(
       fetch,
       `${GRAPH_URL}/${from}/messages`,
@@ -29,7 +29,7 @@ export function whatsapp(config: WhatsAppConfig, fetch: typeof globalThis.fetch)
         ...(to.phone ? { to: to.phone } : { recipient: to.channelClientId }),
         ...content,
       },
-      { headers: { authorization: `Bearer ${config.accessToken}` } },
+      { headers: { authorization: `Bearer ${config.accessToken}` }, signal },
     )
     return answer.messages[0].id
   }
@@ -77,7 +77,7 @@ export function whatsapp(config: WhatsAppConfig, fetch: typeof globalThis.fetch)
     send: (from, to, text) => sendMessage(from, to, { type: 'text', text: { body: text.slice(0, MAX_TEXT_LENGTH) } }),
 
     async sendPhoto(from, to, link) {
-      await sendMessage(from, to, { type: 'image', image: { link } })
+      await sendMessage(from, to, { type: 'image', image: { link } }, AbortSignal.timeout(PHOTO_TIMEOUT_MS))
     },
   }
 }

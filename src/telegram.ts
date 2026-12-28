@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { postJson, type Channel, type IncomingMessage } from './channel.ts'
+import { PHOTO_TIMEOUT_MS, postJson, type Channel, type IncomingMessage } from './channel.ts'
 import { logError } from './log.ts'
 
 const POLL_SECONDS = 50
@@ -59,7 +59,7 @@ export function telegram({ botToken }: { botToken: string }, fetch: typeof globa
     },
 
     async sendPhoto(_from, to, link) {
-      await call('sendPhoto', { chat_id: to.channelClientId, photo: link })
+      await call('sendPhoto', { chat_id: to.channelClientId, photo: link }, AbortSignal.timeout(PHOTO_TIMEOUT_MS))
     },
 
     async showTyping(to) {

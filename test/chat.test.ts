@@ -18,23 +18,23 @@ const REPLY_TIMES = { REPLY_AFTER_SECONDS: '1', REPLY_AT_MOST_AFTER_SECONDS: '2.
 const NOW = new Date('2026-09-21T14:14:00Z')
 
 const flat = { offer: 'rent', homeType: 'flat', city: 'Pune', area: 'Baner', bedrooms: 2, price: 25000 } as const
-const links = (...names: (string | number)[]) => names.map((name) => `https://photos.example/${name}.jpg`).join(' ')
+const links = (...names: (string | number)[]) => names.map((name) => `https://photos.example/${name}.jpg`)
 const SUNRISE_HOMES: ListingInput[] = [
-  { ...flat, code: 'R-1', price: 25000, sizeSqFt: 950, parking: 'Covered', deposit: 75000, photoLinks: links(1, 2, 3, 4, 5, 6) },
+  { ...flat, code: 'R-1', price: 25000, sizeSqFt: 950, parking: 'Covered', deposit: 75000, photoLinks: links(1, 2, 3, 4, 5, 6).join(' ') },
   { ...flat, code: 'R-2', price: 22000, area: 'baner' },
-  { ...flat, code: 'R-3', price: 24000, photoLinks: links(1, 'broken', 3) },
+  { ...flat, code: 'R-3', price: 24000, photoLinks: links(1, 'broken', 3).join(' ') },
   { ...flat, code: 'R-4', price: 20000 },
-  { ...flat, code: 'R-DEAR', price: 25001, photoLinks: links('broken-1', 'broken-2') },
+  { ...flat, code: 'R-DEAR', price: 25001, photoLinks: links('broken-1', 'broken-2').join(' ') },
   { ...flat, code: 'R-3BHK', price: 20000, bedrooms: 3 },
-  { ...flat, code: 'R-WAKAD', price: 21000, area: 'Wakad' },
-  { ...flat, code: 'R-GONE', price: 19000, photoLinks: links(1) },
+  { ...flat, code: 'R-WAKAD', price: 21000, area: 'Wakad', photoLinks: links('slow', 2, 3).join(' ') },
+  { ...flat, code: 'R-GONE', price: 19000, photoLinks: links(1).join(' ') },
   { ...flat, code: 'R-GONE-2', price: 19000, area: 'Aundh' },
-  { ...flat, code: 'T-1-11', price: 90000 },
+  { ...flat, code: 'T-1-11', price: 90000, photoLinks: links('gateway').join(' ') },
   { ...flat, code: 'T-11-1', price: 90000, area: 'Wakad' },
   { ...flat, code: 'S-1', offer: 'sale', price: 12000000 },
 ]
 const ANOTHER_AGENCY_HOMES: ListingInput[] = [
-  { ...flat, code: 'X-1', price: 18000, photoLinks: links(1) },
+  { ...flat, code: 'X-1', price: 18000, photoLinks: links(1).join(' ') },
   { ...flat, code: 'X-2', price: 18000, city: 'Delhi', area: 'Karol Bagh' },
 ]
 
@@ -505,7 +505,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     const { client, results } = await chatUsing(['send_photos', { code: 'r1' }])
     expect(results[0]).toMatchObject({ 'Listing code': 'R-1', 'Price or monthly rent': '₹25,000 per month', photos: 'sent right after your reply' })
     expect(repliesTo(client)).toEqual([AI_REPLY])
-    expect(photosTo(client)).toEqual(links(1, 2, 3, 4, 5).split(' '))
+    expect(photosTo(client)).toEqual(links(1, 2, 3, 4, 5))
   })
 
   test('photos are not sent with search results or details of a home', async () => {
@@ -513,12 +513,12 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(photosTo(client)).toEqual([])
   })
 
-  test('the AI is told when a home has no photos to send', async () => {
+  test('the AI is told when a home has no photos, or is not offered', async () => {
     const { client, results } = await chatUsing(
       ...['R-2', 'R-GONE', 'X-1'].map((code): [string, object] => ['send_photos', { code }]),
     )
-    expect(results).toEqual([
-      { problem: 'The agency has given no photos of this home' },
+    expect(results[0]).toMatchObject({ 'Listing code': 'R-2', photos: 'none, the agency has not given any' })
+    expect(results.slice(1)).toEqual([
       { problem: 'This home is no longer available' },
       { problem: 'There is no home with this listing code' },
     ])
@@ -526,15 +526,34 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
   })
 
   test('one reply comes with the photos of one home only', async () => {
-    const { client, results } = await chatUsing(['send_photos', { code: 'R-3' }], ['send_photos', { code: 'R-1' }])
+    const { client, results } = await chatUsing(['send_photos', { code: 'R-1' }], ['send_photos', { code: 'R-3' }])
     expect(results[1].problem).toContain('one home')
-    expect(photosTo(client)).toEqual(links(1, 3).split(' '))
+    expect(photosTo(client)).toEqual(links(1, 2, 3, 4, 5))
   })
 
   test('a photo that cannot be sent does not stop the others, or repeat the reply', async () => {
     const { client } = await chatUsing(['send_photos', { code: 'R-3' }])
     expect(repliesTo(client)).toEqual([AI_REPLY])
-    expect(photosTo(client)).toEqual(links(1, 3).split(' '))
+    expect(photosTo(client)).toEqual(links(1, 3))
+  })
+
+  test('a photo that takes too long does not stop the others', async () => {
+    const { client } = await chatUsing(['send_photos', { code: 'R-WAKAD' }])
+    expect(repliesTo(client)).toEqual([AI_REPLY])
+    expect(photosTo(client)).toEqual(links(2, 3))
+  })
+
+  test('photos still follow a reply that may not have arrived', async () => {
+    channel.failNextSend = 'lost'
+    const { client } = await chatUsing(['send_photos', { code: 'R-3' }])
+    expect(repliesTo(client)).toEqual([AI_REPLY])
+    expect(photosTo(client)).toEqual(links(1, 3))
+  })
+
+  test('a Client is not told that photos failed if they may have arrived', async () => {
+    const { client } = await chatUsing(['send_photos', { code: 'T-1-11' }])
+    expect(repliesTo(client)).toEqual([AI_REPLY])
+    expect(photosTo(client)).toEqual(links('gateway'))
   })
 
   test('a Client is told if none of the photos could be sent', async () => {
@@ -547,7 +566,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     channel.failNextSend = 'rejected'
     const { client } = await chatUsing(['send_photos', { code: 'R-3' }])
     expect(repliesTo(client)).toEqual([AI_REPLY])
-    expect(photosTo(client)).toEqual(links(1, 3).split(' '))
+    expect(photosTo(client)).toEqual(links(1, 3))
   })
 
   test('a retried reply covers all the messages', async () => {
