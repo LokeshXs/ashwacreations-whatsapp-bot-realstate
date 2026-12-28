@@ -29,6 +29,13 @@
       "when": 1798392396772,
       "tag": "0003_listings",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798464653229,
+      "tag": "0004_nearby_areas",
+      "breakpoints": true
     }
   ]
 }

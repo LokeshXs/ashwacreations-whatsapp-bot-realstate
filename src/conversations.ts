@@ -177,12 +177,12 @@ export async function startConversations(
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
-    const areas = await findAreas(db, agency.id)
+    const areas = await findAreas(db, agency)
     const stopTyping = keepTyping(to)
     const text = await ai({
       instructions: instructionsFor(agency, areas, isFirstReply),
       history,
-      tools: toolsFor(db, agency.id, areas),
+      tools: toolsFor(db, agency, areas),
     }).finally(stopTyping)
     return unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text
   }

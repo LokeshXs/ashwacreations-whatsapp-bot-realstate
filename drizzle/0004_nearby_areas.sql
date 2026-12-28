@@ -1,0 +1,1 @@
+ALTER TABLE "agencies" ADD COLUMN "nearby_areas" jsonb DEFAULT '[]'::jsonb NOT NULL;

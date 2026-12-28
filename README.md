@@ -50,6 +50,17 @@ npm run import-listings -- "Sunrise Homes" listings.xlsx
 It checks the whole file, shows what will be added, changed and hidden, and applies it when you type `yes`. The file must
 list every home the Agency offers, as homes missing from it are hidden from Clients.
 
+## Set which areas are near each other
+
+When no home matches, the Bot also looks in areas that the Agency says are nearby. Write each area with its city, as in the
+Listings, and put areas that are all near each other in one group. An area can be in several groups:
+
+```sh
+npm run nearby-areas -- "Sunrise Homes" "Baner, Pune; Balewadi, Pune; Aundh, Pune" "Wakad, Pune; Hinjewadi, Pune"
+```
+
+Run it again to replace all the groups. It names the areas without homes, so that you can spot a misspelling.
+
 ## Develop
 
 - `npm test` runs the chat test and the file test. They need the local database, and create their own `chat_test_*` and

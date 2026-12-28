@@ -2,7 +2,7 @@ import { createServer, type AddressInfo } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
-import { addAgency, findAgencyByName, setAgencyFacts } from '../src/agencies.ts'
+import { addAgency, findAgencyByName, setAgencyFacts, setNearbyAreas } from '../src/agencies.ts'
 import type { AiRequest } from '../src/ai.ts'
 import { startApp, type App } from '../src/app.ts'
 import { loadConfig } from '../src/config.ts'
@@ -105,6 +105,9 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await addAgency(db, 'Sunrise Homes', channel.name, channel.address)
     await setAgencyFacts(db, 'Another Agency', '+91 11 5555 0000', 'Office: Karol Bagh, Delhi')
     await setAgencyFacts(db, 'Sunrise Homes', '+91 20 5555 0100', 'Office: 12 Baner Road, Pune. Open 10 am to 7 pm, closed on Sundays.')
+    await setNearbyAreas(db, 'Another Agency', ['Karol Bagh, Delhi; Baner, Pune'])
+    // Kharadi has no homes, and is near Baner but not Wakad.
+    await setNearbyAreas(db, 'Sunrise Homes', ['Baner, Pune; wakad , pune', 'Kharadi, Pune;Baner,  Pune'])
     for (const [name, homes] of [['Sunrise Homes', SUNRISE_HOMES], ['Another Agency', ANOTHER_AGENCY_HOMES]] as const) {
       const { id } = await findAgencyByName(db, name)
       for (const home of homes) {
@@ -363,7 +366,8 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(first).toMatchObject({ matching: 4, notShownYet: 1 })
     expect(codes(more)).toEqual(['R-1'])
     expect(more).toMatchObject({ matching: 4, notShownYet: 0 })
-    expect(none).toEqual({ matching: 0, homes: [], notShownYet: 0 })
+    expect(none).toEqual({ matching: 0, homes: [], closestOptions: [], notShownYet: 0 })
+    for (const result of [first, more]) expect(result).not.toHaveProperty('closestOptions')
   })
 
   test('a search can cover several areas or bedrooms, any budget, and homes for sale', async () => {
@@ -393,6 +397,51 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(results[7].problem).toContain('Banner')
     expect(results[8].problem).toContain('rupees')
     expect(results[9].problem).toContain('rupees')
+  })
+
+  const closest = (result: any) => result.closestOptions.map((h: any) => [h['Listing code'], h['Not an exact match']])
+
+  test('without an exact match, homes up to 10% over budget or in a nearby area are found, with how they differ', async () => {
+    const results = await lookUp(
+      ['search_homes', { ...need, areas: ['Wakad, Pune'], budget: 20000 }],
+      ['search_homes', { ...need, areas: ['Wakad, Pune'], budget: 20000, alreadyShown: ['R-4'] }],
+      ['search_homes', { ...need, budget: 18182 }], // and 10% is 20,000.2
+      ['search_homes', { ...need, budget: 18181 }], // and 10% is 19,999.1
+      ['search_homes', { ...need, areas: ['Kharadi, Pune'] }],
+      ['search_homes', { ...need, areas: ['Kharadi, Pune'], budget: 19999 }],
+    )
+    const [both, more, justInside, justOutside, nearby, nearbyAndOverBudget] = results
+    expect(both).toMatchObject({ matching: 0, homes: [], notShownYet: 0 })
+    expect(closest(both)).toEqual([
+      ['R-4', 'In Baner, Pune, which is nearby'],
+      ['R-WAKAD', '₹1,000 over budget'],
+    ])
+    expect(closest(more)).toEqual([['R-WAKAD', '₹1,000 over budget']])
+    expect(closest(justInside)).toEqual([['R-4', '₹1,818 over budget']])
+    expect(closest(justOutside)).toEqual([])
+    expect(closest(nearby).map(([code]: string[]) => code)).toEqual(['R-4', 'R-2', 'R-3'])
+    expect(nearby.notShownYet).toBe(1)
+    expect(closest(nearbyAndOverBudget)).toEqual([])
+  })
+
+  test('the closest options never mix sale and rent', async () => {
+    const [overBudget, nearby, none] = await lookUp(
+      ['search_homes', { ...need, offer: 'sale', budget: 11000000 }],
+      ['search_homes', { ...need, offer: 'sale', areas: ['Kharadi, Pune'], budget: null }],
+      ['search_homes', { ...need, offer: 'sale', areas: ['Kharadi, Pune'], budget: 5000000 }],
+    )
+    expect(closest(overBudget)).toEqual([['S-1', '₹10,00,000 over budget']])
+    expect(closest(nearby)).toEqual([['S-1', 'In Baner, Pune, which is nearby']])
+    expect(closest(none)).toEqual([])
+  })
+
+  test('nearby areas must be given with their city, at least two together', async () => {
+    const db = await openDatabase(databaseUrl)
+    await expect(setNearbyAreas(db, 'Sunrise Homes', ['Baner; Wakad, Pune'])).rejects.toThrow('"Baner"')
+    await expect(setNearbyAreas(db, 'Sunrise Homes', ['Baner, Pune'])).rejects.toThrow('at least two')
+    await expect(setNearbyAreas(db, 'Nobody', ['Baner, Pune; Wakad, Pune'])).rejects.toThrow('no Agency named "Nobody"')
+    expect(await setNearbyAreas(db, 'Sunrise Homes', ['Baner, Pune; wakad , pune', 'Kharadi, Pune;Baner,  Pune'])).toEqual(['Kharadi, Pune'])
+    await db.$client.end()
   })
 
   test('a home is looked up by its listing code, and a detail the Agency left blank is not known', async () => {
@@ -450,6 +499,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await jobsDone()
     const { instructions } = askedAbout(client)[0]!
     expect(instructions).toContain('Baner, Pune; Wakad, Pune') // once each, and not Aundh, where the only home is hidden
+    expect(instructions).toContain('no homes at the moment: Kharadi, Pune.')
     expect(instructions).not.toContain('Karol Bagh')
     expect(instructions).not.toContain('Aundh')
 

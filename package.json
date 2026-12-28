@@ -9,6 +9,7 @@
     "start": "node --env-file=.env src/main.ts",
     "agency": "node --env-file=.env src/add-agency.ts",
     "agency-facts": "node --env-file=.env src/set-agency-facts.ts",
+    "nearby-areas": "node --env-file=.env src/set-nearby-areas.ts",
     "import-listings": "node --env-file=.env src/import-listings.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, getTableColumns, inArray, lte, sql } from 'drizzle-orm'
+import type { Agency } from './agencies.ts'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { agencies, homeType, listings, offer } from './schema.ts'
 
@@ -200,19 +201,26 @@ export type Need = {
   budget: number | null
 }
 
-const areaName = ({ area, city }: Pick<Listing, 'area' | 'city'>) => `${area}, ${city}`
+export const areaName = ({ area, city }: Pick<Listing, 'area' | 'city'>) => `${area}, ${city}`
 /** Agencies don't always type an area the same way. */
 export const isSameArea = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
-/** The areas where the Agency has homes to offer, with their city as two cities can have the same area. */
-export async function findAreas(db: Pick<Database, 'selectDistinct'>, agencyId: number) {
+const withoutRepeats = (areas: string[]) =>
+  areas.filter((area, i) => areas.findIndex((other) => isSameArea(area, other)) === i)
+
+/** `withoutHomes` are the other areas that the Agency listed as nearby. */
+export type Areas = { withHomes: string[]; withoutHomes: string[] }
+
+/** The areas a Client can ask for, with their city as two cities can have the same area. */
+export async function findAreas(db: Pick<Database, 'selectDistinct'>, agency: Pick<Agency, 'id' | 'nearbyAreas'>): Promise<Areas> {
   const rows = await db
     .selectDistinct({ area: listings.area, city: listings.city })
     .from(listings)
-    .where(and(eq(listings.agencyId, agencyId), eq(listings.hidden, false)))
+    .where(and(eq(listings.agencyId, agency.id), eq(listings.hidden, false)))
     .orderBy(listings.city, listings.area)
-  const names = rows.map(areaName)
-  return names.filter((name, i) => names.findIndex((other) => isSameArea(name, other)) === i)
+  const withHomes = withoutRepeats(rows.map(areaName))
+  const others = agency.nearbyAreas.flat().filter((area) => !withHomes.some((known) => isSameArea(known, area)))
+  return { withHomes, withoutHomes: withoutRepeats(others) }
 }
 
 const { id: _id, agencyId: _agencyId, hidden: _hidden, ...listingColumns } = getTableColumns(listings)
@@ -233,6 +241,23 @@ export async function searchListings(db: Pick<Database, 'select'>, agencyId: num
     )
     .orderBy(listings.price, listings.code)
   return rows.filter((home) => need.areas.some((area) => isSameArea(area, areaName(home))))
+}
+
+/**
+ * For when no home matches: those that differ in one way, cheapest first. They are either up to 10% over budget,
+ * or in an area that the Agency listed as near a wanted one.
+ */
+export async function findClosest(
+  db: Pick<Database, 'select'>,
+  agency: Pick<Agency, 'id' | 'nearbyAreas'>,
+  need: Need,
+): Promise<Listing[]> {
+  const isWanted = (area: string) => need.areas.some((wanted) => isSameArea(wanted, area))
+  const nearby = agency.nearbyAreas.filter((group) => group.some(isWanted)).flat().filter((area) => !isWanted(area))
+  const inNearbyAreas = await searchListings(db, agency.id, { ...need, areas: nearby })
+  const overBudget =
+    need.budget === null ? [] : await searchListings(db, agency.id, { ...need, budget: Math.floor((need.budget * 11) / 10) })
+  return [...inNearbyAreas, ...overBudget].sort((a, b) => a.price - b.price)
 }
 
 /** The Agency's Listing with this code, even if it's hidden. "A101" finds A-101, unless it could be another home too. */
