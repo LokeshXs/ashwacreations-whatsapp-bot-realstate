@@ -201,9 +201,11 @@ export type Need = {
   budget: number | null
 }
 
-export const areaName = ({ area, city }: Pick<Listing, 'area' | 'city'>) => `${area}, ${city}`
+const areaName = ({ area, city }: Pick<Listing, 'area' | 'city'>) => `${area}, ${city}`
 /** Agencies don't always type an area the same way. */
-export const isSameArea = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+const comparable = (area: string) => area.toLowerCase().replace(/\s*,\s*/g, ',')
+const isSameArea = (a: string, b: string) => comparable(a) === comparable(b)
+export const includesArea = (areas: string[], area: string) => areas.some((other) => isSameArea(other, area))
 
 const withoutRepeats = (areas: string[]) =>
   areas.filter((area, i) => areas.findIndex((other) => isSameArea(area, other)) === i)
@@ -219,7 +221,7 @@ export async function findAreas(db: Pick<Database, 'selectDistinct'>, agency: Pi
     .where(and(eq(listings.agencyId, agency.id), eq(listings.hidden, false)))
     .orderBy(listings.city, listings.area)
   const withHomes = withoutRepeats(rows.map(areaName))
-  const others = agency.nearbyAreas.flat().filter((area) => !withHomes.some((known) => isSameArea(known, area)))
+  const others = agency.nearbyAreas.flat().filter((area) => !includesArea(withHomes, area))
   return { withHomes, withoutHomes: withoutRepeats(others) }
 }
 
@@ -240,8 +242,11 @@ export async function searchListings(db: Pick<Database, 'select'>, agencyId: num
       ),
     )
     .orderBy(listings.price, listings.code)
-  return rows.filter((home) => need.areas.some((area) => isSameArea(area, areaName(home))))
+  return rows.filter((home) => includesArea(need.areas, areaName(home)))
 }
+
+/** A home, and the one way in which it differs from what the Client wants. */
+export type ClosestOption = { home: Listing } & ({ nearbyArea: string } | { overBudgetBy: number })
 
 /**
  * For when no home matches: those that differ in one way, cheapest first. They are either up to 10% over budget,
@@ -251,13 +256,17 @@ export async function findClosest(
   db: Pick<Database, 'select'>,
   agency: Pick<Agency, 'id' | 'nearbyAreas'>,
   need: Need,
-): Promise<Listing[]> {
-  const isWanted = (area: string) => need.areas.some((wanted) => isSameArea(wanted, area))
+): Promise<ClosestOption[]> {
+  const isWanted = (area: string) => includesArea(need.areas, area)
   const nearby = agency.nearbyAreas.filter((group) => group.some(isWanted)).flat().filter((area) => !isWanted(area))
   const inNearbyAreas = await searchListings(db, agency.id, { ...need, areas: nearby })
+  const { budget } = need
   const overBudget =
-    need.budget === null ? [] : await searchListings(db, agency.id, { ...need, budget: Math.floor((need.budget * 11) / 10) })
-  return [...inNearbyAreas, ...overBudget].sort((a, b) => a.price - b.price)
+    budget === null ? [] : await searchListings(db, agency.id, { ...need, budget: Math.floor((budget * 11) / 10) })
+  return [
+    ...inNearbyAreas.map((home) => ({ home, nearbyArea: areaName(home) })),
+    ...overBudget.map((home) => ({ home, overBudgetBy: home.price - budget! })),
+  ].sort((a, b) => a.home.price - b.home.price)
 }
 
 /** The Agency's Listing with this code, even if it's hidden. "A101" finds A-101, unless it could be another home too. */

@@ -3,16 +3,16 @@ import type { Agency } from './agencies.ts'
 import type { AiTool } from './ai.ts'
 import type { Database } from './db.ts'
 import {
-  areaName,
   BEDROOMS,
   findClosest,
   findListing,
-  isSameArea,
+  includesArea,
   LABELS,
   MIN_PRICE,
   parseCode,
   searchListings,
   type Areas,
+  type ClosestOption,
   type Listing,
 } from './listings.ts'
 import { offer } from './schema.ts'
@@ -45,27 +45,20 @@ export function toolsFor(db: Database, agency: Agency, areas: Areas): Record<str
         alreadyShown: z.array(z.string()).describe('When they ask for more: the listing codes of the homes already shown. Otherwise empty'),
       }),
       async ({ offer, budget, alreadyShown, ...wanted }) => {
-        const unknown = wanted.areas.filter((area) => !knownAreas.some((known) => isSameArea(known, area)))
+        const unknown = wanted.areas.filter((area) => !includesArea(knownAreas, area))
         if (unknown.length > 0) return { problem: `Not in the list of areas: ${unknown.join('; ')}` }
         if (budget !== null && budget < MIN_PRICE[offer]) {
           return { problem: 'The budget must be the full amount in rupees' }
         }
         const need = { ...wanted, offer, budget }
-        const shown = alreadyShown.map(parseCode)
         const matching = await searchListings(db, agency.id, need)
-        const found = matching.length > 0 ? matching : await findClosest(db, agency, need)
-        const left = found.filter((home) => !shown.includes(home.code))
-        const homes = left.slice(0, HOMES_AT_A_TIME)
-        const notShownYet = left.length - homes.length
-        if (matching.length > 0) return { matching: matching.length, homes: homes.map(describe), notShownYet }
-        const closestOptions = homes.map((home) => ({
-          ...describe(home),
-          'Not an exact match':
-            budget !== null && home.price > budget
-              ? `${rupees(home.price - budget)} over budget`
-              : `In ${areaName(home)}, which is nearby`,
-        }))
-        return { matching: 0, homes: [], closestOptions, notShownYet }
+        if (matching.length > 0) {
+          const { next, notShownYet } = nextHomes(matching.map((home) => ({ home })), alreadyShown)
+          return { matching: matching.length, homes: next.map(({ home }) => describe(home)), notShownYet }
+        }
+        const closest = await findClosest(db, agency, need)
+        const { next, notShownYet } = nextHomes(closest, alreadyShown)
+        return { matching: 0, homes: [], closest: closest.length, closestOptions: next.map(describeOption), notShownYet }
       },
     ),
     get_home: aiTool(
@@ -81,6 +74,13 @@ export function toolsFor(db: Database, agency: Agency, areas: Areas): Record<str
   }
 }
 
+function nextHomes<T extends { home: Listing }>(found: T[], alreadyShown: string[]) {
+  const shown = alreadyShown.map(parseCode)
+  const left = found.filter(({ home }) => !shown.includes(home.code))
+  const next = left.slice(0, HOMES_AT_A_TIME)
+  return { next, notShownYet: left.length - next.length }
+}
+
 const rupees = (amount: number) => `₹${amount.toLocaleString('en-IN')}`
 
 /** A Listing in words, so that the AI has nothing to work out or guess. */
@@ -94,3 +94,9 @@ function describe({ photoLinks, ...home }: Listing) {
     Object.entries(details).map(([field, value]) => [LABELS[field as keyof Listing], value ?? 'not known']),
   )
 }
+
+const describeOption = (option: ClosestOption) => ({
+  ...describe(option.home),
+  'Not an exact match':
+    'nearbyArea' in option ? `In ${option.nearbyArea}, which is nearby` : `${rupees(option.overBudgetBy)} over budget`,
+})

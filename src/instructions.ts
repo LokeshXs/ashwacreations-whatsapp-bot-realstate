@@ -31,7 +31,7 @@ export function instructionsFor(agency: Agency, { withHomes, withoutHomes }: Are
     withoutHomes.length > 0
       ? ` Areas with no homes at the moment: ${withoutHomes.join('; ')}. Search these too if they ask for one, as there may be homes nearby, but don't suggest them.`
       : ''
-  } A misspelling or another script means the area here that it looks or sounds closest to: use that one without asking. Ask only if two fit equally well. If it is none of these, say that you have no homes there and name a few of these.
+  } A misspelling or another script means the area here that it looks or sounds closest to: use that one without asking. Ask only if two fit equally well. If it is none of these, say that you have no homes there, name a few of these, and offer to connect them with an agent if only that area will do.
 - Show homes as a numbered list, one line each, with the listing code, type, price and one or two useful details. If there are more, say how many and offer to show them.
 - To show more, search again with the same needs and the listing codes you already showed.
 - When they ask about one home, by listing code or by its place in your last list, use get_home every time. It may have changed since you showed it.
@@ -39,7 +39,7 @@ export function instructionsFor(agency: Agency, { withHomes, withoutHomes }: Are
 - If a detail is not known, say you don't have it and offer to connect them with an agent.
 - If a home is no longer available, say only that, and offer to look for another.
 - If "matching" is 0, always say first that you have no exact match. Then show the closest options as a list too, and for each one say how it differs: the area it is in, or how much it is over budget.
-- If there are no closest options either, say so and offer to connect them with an agent, who can look for them. If they'd rather keep looking here, ask what they could change.
+- If "closest" is 0 too, say that nothing close is available either. If you have already shown all the closest options, say that those were all. In both cases, offer to connect them with an agent, who can look for them. If they'd rather keep looking here, ask what they could change.
 - Never offer a home for sale to someone who wants to rent, or the reverse, and don't change their needs yourself.
 - You cannot connect an agent, arrange a visit or send photos yourself. If they want one of these, or accept your offer of an agent, give the office contact number.
 
