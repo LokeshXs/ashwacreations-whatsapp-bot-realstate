@@ -5,6 +5,7 @@ import { BEDROOMS, findClosest, findListing, isSameArea, LABELS, MIN_PRICE, pars
 import { offer } from './schema.ts'
 
 const HOMES_AT_A_TIME = 3
+const MAX_PHOTOS = 5
 
 const aiTool = <Input>(description: string, input: z.ZodType<Input>, run: (input: Input) => Promise<unknown>): AiTool => ({
   description,
@@ -12,8 +13,20 @@ const aiTool = <Input>(description: string, input: z.ZodType<Input>, run: (input
   run,
 })
 
-/** What the AI can do while answering a Client of this Agency. The Agency is never something the AI chooses. */
-export function toolsFor(db: Database, agencyId: number, areas: string[]): Record<string, AiTool> {
+/**
+ * What the AI can do while answering a Client of this Agency. The Agency is never something the AI chooses.
+ * `attachPhotos` sets the photos to send with the reply. The tools send nothing, as the reply may still be retried.
+ */
+export function toolsFor(db: Database, agencyId: number, areas: string[], attachPhotos: (links: string[]) => void): Record<string, AiTool> {
+  let photosOf: string | undefined
+
+  async function findOffered(code: string): Promise<{ home: Listing; problem?: never } | { home?: never; problem: string }> {
+    const found = await findListing(db, agencyId, parseCode(code))
+    if (!found) return { problem: 'There is no home with this listing code' }
+    if (found.hidden) return { problem: 'This home is no longer available' }
+    return { home: found.listing }
+  }
+
   return {
     search_homes: aiTool(
       'Finds homes that match everything the client wants, cheapest first, or the closest options if none do. Use it only once the client has told you all of it.',
@@ -55,10 +68,23 @@ export function toolsFor(db: Database, agencyId: number, areas: string[]): Recor
       'Looks up one home: whether it is still available, and all its details.',
       z.object({ code: z.string().describe('The listing code') }),
       async ({ code }) => {
-        const found = await findListing(db, agencyId, parseCode(code))
-        if (!found) return { problem: 'There is no home with this listing code' }
-        if (found.hidden) return { problem: 'This home is no longer available' }
-        return describe(found.listing)
+        const { problem, home } = await findOffered(code)
+        return home ? describe(home) : { problem }
+      },
+    ),
+    send_photos: aiTool(
+      'Sends the client the photos of one home, right after your reply. Use it when they ask to see a home or show interest in one, not when you list search results.',
+      z.object({ code: z.string().describe('The listing code') }),
+      async ({ code }) => {
+        const { problem, home } = await findOffered(code)
+        if (!home) return { problem }
+        if (home.photoLinks.length === 0) return { problem: 'The agency has given no photos of this home' }
+        if (photosOf !== undefined && photosOf !== home.code) {
+          return { problem: `A reply can have photos of one home only, and this one has those of ${photosOf}` }
+        }
+        photosOf = home.code
+        attachPhotos(home.photoLinks.slice(0, MAX_PHOTOS))
+        return { ...describe(home), photos: 'sent right after your reply' }
       },
     ),
   }

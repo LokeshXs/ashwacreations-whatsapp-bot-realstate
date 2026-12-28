@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
 import express from 'express'
-import { postJson, type Channel, type IncomingMessage } from './channel.ts'
+import { postJson, type Channel, type IncomingMessage, type Recipient } from './channel.ts'
 import type { ChannelConfig } from './config.ts'
 import { logError } from './log.ts'
 
@@ -19,6 +19,20 @@ type WhatsAppConfig = Extract<ChannelConfig, { name: 'whatsapp' }>
 
 export function whatsapp(config: WhatsAppConfig, fetch: typeof globalThis.fetch): Channel {
   let server: Server | undefined
+  const sendMessage = async (from: string, to: Recipient, content: object) => {
+    const answer = await postJson(
+      fetch,
+      `${GRAPH_URL}/${from}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        ...(to.phone ? { to: to.phone } : { recipient: to.channelClientId }),
+        ...content,
+      },
+      { headers: { authorization: `Bearer ${config.accessToken}` } },
+    )
+    return answer.messages[0].id
+  }
 
   return {
     name: 'whatsapp',
@@ -60,20 +74,10 @@ export function whatsapp(config: WhatsAppConfig, fetch: typeof globalThis.fetch)
       await once(server, 'close')
     },
 
-    async send(from, to, text) {
-      const answer = await postJson(
-        fetch,
-        `${GRAPH_URL}/${from}/messages`,
-        {
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          ...(to.phone ? { to: to.phone } : { recipient: to.channelClientId }),
-          type: 'text',
-          text: { body: text.slice(0, MAX_TEXT_LENGTH) },
-        },
-        { headers: { authorization: `Bearer ${config.accessToken}` } },
-      )
-      return answer.messages[0].id
+    send: (from, to, text) => sendMessage(from, to, { type: 'text', text: { body: text.slice(0, MAX_TEXT_LENGTH) } }),
+
+    async sendPhoto(from, to, link) {
+      await sendMessage(from, to, { type: 'image', image: { link } })
     },
   }
 }

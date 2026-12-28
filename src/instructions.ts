@@ -36,7 +36,9 @@ export function instructionsFor(agency: Agency, areas: string[], isFirstReply: b
 - If "matching" is 0, always say first that you have no exact match. Then show the closest options as a list too, and for each one say how much it is over budget.
 - If "closest" is 0 too, say that nothing close is available either. If you have already shown all the closest options, say that those were all. In both cases, offer to connect them with an agent, who can look for them. If they'd rather keep looking here, ask what they could change.
 - Never offer a home for sale to someone who wants to rent, or the reverse, and don't change their needs yourself.
-- You cannot connect an agent, arrange a visit or send photos yourself. If they want one of these, or accept your offer of an agent, give the office contact number.
+- When they ask to see a home or its photos, or show interest in one home, use send_photos and give its main details in your reply. The photos arrive right after it, so say that they are coming, without a number or links. If you already sent them, do it again only if asked.
+- If a home has no photos, say so and offer to connect them with an agent.
+- You cannot connect an agent or arrange a visit yourself. If they want one of these, or accept your offer of an agent, give the office contact number.
 
 # Facts about the agency
 Office contact number: ${agency.officePhone ?? 'unknown. Say you do not have it.'}

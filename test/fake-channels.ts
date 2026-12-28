@@ -12,6 +12,8 @@ export type FakeChannel = {
   phoneOf(client: string): string | null
   fetch: typeof fetch
   sent: Sent[]
+  /** A photo whose link contains "broken" is refused. */
+  photos: { to: string; link: string }[]
   /** The Clients who were shown that the Bot is typing, once for each time. Telegram only. */
   typing?: string[]
   failNextSend?: SendFailure
@@ -46,6 +48,7 @@ export function fakeTelegram(): FakeChannel {
     env: { TELEGRAM_BOT_TOKEN: '7000000001:test-token' },
     phoneOf: () => null,
     sent: [],
+    photos: [],
     typing: [],
     async deliver(...updates) {
       queue.push(...updates.map((update) => ({ update_id: ++updateId, ...(update as object) })))
@@ -81,6 +84,13 @@ export function fakeTelegram(): FakeChannel {
       if (method === 'sendChatAction' && body.action === 'typing') {
         channel.typing!.push(String(body.chat_id))
         return json({ ok: true, result: true })
+      }
+      if (method === 'sendPhoto') {
+        if (body.photo.includes('broken')) {
+          return json({ ok: false, error_code: 400, description: 'Bad Request: failed to get HTTP URL content' }, 400)
+        }
+        channel.photos.push({ to: String(body.chat_id), link: body.photo })
+        return json({ ok: true, result: { message_id: 200_000 + channel.photos.length, date: AT, chat: { id: body.chat_id, type: 'private' } } })
       }
       if (method === 'sendMessage') {
         await channel.beforeSend?.()
@@ -131,6 +141,7 @@ export function fakeWhatsApp(port: number) {
     url, body, post,
     phoneOf: (client: string) => client,
     sent: [] as Sent[],
+    photos: [] as FakeChannel['photos'],
     failNextSend: undefined as SendFailure | undefined,
     beforeSend: undefined as (() => Promise<void>) | undefined,
     async deliver(...items: unknown[]) {
@@ -151,12 +162,17 @@ export function fakeWhatsApp(port: number) {
     async fetch(url: string | URL | Request, init?: RequestInit) {
       if (!String(url).endsWith(`/${channel.address}/messages`)) return json({ error: { message: 'Unknown path', code: 100 } }, 404)
       if (new Headers(init?.headers).get('authorization') !== 'Bearer test-access-token') return json({ error: { message: 'Bad token', code: 190 } }, 401)
+      const request = JSON.parse(String(init?.body))
+      const to = request.to ?? request.recipient
+      if (request.type === 'image') {
+        if (request.image.link.includes('broken')) return json({ error: { message: 'Media upload error', code: 131053 } }, 400)
+        channel.photos.push({ to, link: request.image.link })
+        return json({ messaging_product: 'whatsapp', contacts: [{ input: to, wa_id: to }], messages: [{ id: `wamid.photo.${channel.photos.length}` }] })
+      }
       await channel.beforeSend?.()
       const failure = channel.failNextSend
       channel.failNextSend = undefined
       if (failure === 'rejected') return json({ error: { message: 'Rate limit hit', code: 130429 } }, 429)
-      const request = JSON.parse(String(init?.body))
-      const to = request.to ?? request.recipient
       channel.sent.push({ to, text: request.text.body })
       if (failure === 'gateway') return new Response('Bad Gateway', { status: 502 })
       if (failure === 'lost') throw new TypeError('fetch failed', { cause: new Error('other side closed') })

@@ -58,6 +58,10 @@ export function telegram({ botToken }: { botToken: string }, fetch: typeof globa
       return channelMessageId(from, sent.message_id)
     },
 
+    async sendPhoto(_from, to, link) {
+      await call('sendPhoto', { chat_id: to.channelClientId, photo: link })
+    },
+
     async showTyping(to) {
       await call('sendChatAction', { chat_id: to.channelClientId, action: 'typing' })
     },

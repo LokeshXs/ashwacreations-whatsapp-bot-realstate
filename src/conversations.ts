@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { fromDrizzle, type PgBoss } from 'pg-boss'
 import { findAgencyId, type Agency } from './agencies.ts'
 import type { Ai } from './ai.ts'
-import { NotSentError, type Channel, type IncomingMessage } from './channel.ts'
+import { NotSentError, type Channel, type IncomingMessage, type Recipient } from './channel.ts'
 import type { ReplyTimes } from './config.ts'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { instructionsFor } from './instructions.ts'
@@ -15,6 +15,14 @@ import { toolsFor } from './tools.ts'
 // There is no text to tell the Client's language from, so it is in English and Hinglish.
 export const ASK_TO_TYPE =
   'I can only read text for now. Please type your question. / Main abhi sirf text padh sakta hoon, kripya apna sawaal type karein.'
+
+const photosFailed = (officePhone: string | null) =>
+  officePhone
+    ? `Sorry, the photos could not be sent. Please contact our office for them: ${officePhone}. / Maaf kijiye, photos nahi bhej paaye. Kripya hamare office se sampark karein.`
+    : 'Sorry, the photos could not be sent. / Maaf kijiye, photos nahi bhej paaye.'
+
+/** Photos not started by then are skipped, so that the job finishes before it expires. */
+const PHOTOS_WITHIN_MS = 10_000
 
 /** Keeps the size and cost of an AI call steady in a long chat. */
 const HISTORY_LIMIT = 50
@@ -127,7 +135,7 @@ export async function startConversations(
       .innerJoin(agencyChannels, and(eq(agencyChannels.agencyId, clients.agencyId), eq(agencyChannels.channel, clients.channel)))
       .where(eq(clients.id, clientId))
     if (!client) return
-    const text = await composeReply(clientId, client, unanswered)
+    const { text, photoLinks } = await composeReply(clientId, client, unanswered)
     const messageIds = unanswered.map((m) => m.id)
 
     // Recorded before sending, so that a retry can't send it twice.
@@ -155,13 +163,37 @@ export async function startConversations(
       throw error
     }
     await db.update(messages).set({ channelMessageId }).where(eq(messages.id, replyId))
+    if (photoLinks.length > 0) await sendPhotos(clientId, client, photoLinks)
+  }
+
+  /** One message per photo, as a link that doesn't work could fail a whole album. */
+  async function sendPhotos(
+    clientId: number,
+    { address, to, agency }: { address: string; to: Recipient; agency: Agency },
+    links: string[],
+  ) {
+    const deadline = Date.now() + PHOTOS_WITHIN_MS
+    let sent = 0
+    for (const link of links) {
+      if (Date.now() > deadline) break
+      try {
+        await channel.sendPhoto(address, to, link)
+        sent++
+      } catch (error) {
+        logError(`Sending the photo ${link} failed:`, error)
+      }
+    }
+    if (sent > 0) return
+    const text = photosFailed(agency.officePhone)
+    const channelMessageId = await channel.send(address, to, text)
+    await db.insert(messages).values({ clientId, direction: 'out', channelMessageId, text, at: now() })
   }
 
   async function composeReply(
     clientId: number,
     { agency, to }: { agency: Agency; to: { channelClientId: string } },
     unanswered: SavedMessage[],
-  ) {
+  ): Promise<{ text: string; photoLinks: string[] }> {
     // Ordered by when they were answered, as a message can arrive while the reply to earlier ones is worked on.
     const earlier = await db
       .select({ direction: messages.direction, text: messages.text })
@@ -171,20 +203,22 @@ export async function startConversations(
       .limit(HISTORY_LIMIT)
     const isFirstReply = !earlier.some((m) => m.direction === 'out')
     if (unanswered.every((m) => m.text === null)) {
-      return isFirstReply ? `Hi, I'm the automated assistant of ${agency.name}. ${ASK_TO_TYPE}` : ASK_TO_TYPE
+      const text = isFirstReply ? `Hi, I'm the automated assistant of ${agency.name}. ${ASK_TO_TYPE}` : ASK_TO_TYPE
+      return { text, photoLinks: [] }
     }
     const history = [...earlier.reverse(), ...unanswered].map(({ direction, text }) => ({
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
     const areas = await findAreas(db, agency.id)
+    let photoLinks: string[] = []
     const stopTyping = keepTyping(to)
     const text = await ai({
       instructions: instructionsFor(agency, areas, isFirstReply),
       history,
-      tools: toolsFor(db, agency.id, areas),
+      tools: toolsFor(db, agency.id, areas, (links) => (photoLinks = links)),
     }).finally(stopTyping)
-    return unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text
+    return { text: unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text, photoLinks }
   }
 
   /** Shows that the Bot is typing until the returned function is called. A failure must not stop the reply. */

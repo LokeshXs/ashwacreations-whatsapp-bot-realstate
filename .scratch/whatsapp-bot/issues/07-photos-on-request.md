@@ -6,9 +6,15 @@ Spec: `.scratch/whatsapp-bot/spec.md`
 
 **Blocked by:** 05: Client finds homes in chat
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Up to 5 photos are sent with the main details
-- [ ] Photos are not sent with ordinary search results
-- [ ] A Listing without photos gets an honest reply and an offer to connect an Agent
-- [ ] A photo that fails to send does not stop the rest of the reply
+- [x] Up to 5 photos are sent with the main details
+- [x] Photos are not sent with ordinary search results
+- [x] A Listing without photos gets an honest reply and an offer to connect an Agent
+- [x] A photo that fails to send does not stop the rest of the reply
+
+## Comments
+
+Photos go out one by one after the reply, as neither channel's docs say what one bad link does to an album. A reply has the photos of one home at most; a Client who wants more homes' photos gets the next one on request. If none of the photos can be sent, the Client is told and given the office number.
+
+For ticket 14: Meta's docs don't say whether a photo link that doesn't work is refused straight away or reported later by a webhook, which we ignore. Check this with the test number.
