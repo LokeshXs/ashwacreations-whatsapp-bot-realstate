@@ -28,6 +28,8 @@ const SUNRISE_HOMES: ListingInput[] = [
   { ...flat, code: 'R-WAKAD', price: 21000, area: 'Wakad' },
   { ...flat, code: 'R-GONE', price: 19000 },
   { ...flat, code: 'R-GONE-2', price: 19000, area: 'Aundh' },
+  { ...flat, code: 'T-1-11', price: 90000 },
+  { ...flat, code: 'T-11-1', price: 90000, area: 'Wakad' },
   { ...flat, code: 'S-1', offer: 'sale', price: 12000000 },
 ]
 const ANOTHER_AGENCY_HOMES: ListingInput[] = [
@@ -373,7 +375,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     )
     expect(codes(areas)).toEqual(['R-4', 'R-WAKAD'])
     expect(codes(bedrooms)).toEqual(['R-3BHK', 'R-4'])
-    expect(codes(anyBudget)).toEqual(['R-DEAR'])
+    expect(codes(anyBudget)).toEqual(['R-DEAR', 'T-1-11'])
     expect(codes(sale)).toEqual(['S-1'])
   })
 
@@ -382,14 +384,15 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
       ...['offer', 'areas', 'bedrooms', 'budget'].map((missing): [string, object] => ['search_homes', { ...need, [missing]: undefined }]),
       ['search_homes', { ...need, areas: [] }],
       ['search_homes', { ...need, bedrooms: [] }],
+      ['search_homes', { ...need, bedrooms: [1e39] }],
       ['search_homes', { ...need, areas: ['Banner'] }],
       ['search_homes', { ...need, budget: 25 }],
       ['search_homes', { ...need, offer: 'sale', budget: 50 }],
     )
-    expect(results.slice(0, 6)).toEqual(Array(6).fill('invalid'))
-    expect(results[6].problem).toContain('Banner')
-    expect(results[7].problem).toContain('rupees')
+    expect(results.slice(0, 7)).toEqual(Array(7).fill('invalid'))
+    expect(results[7].problem).toContain('Banner')
     expect(results[8].problem).toContain('rupees')
+    expect(results[9].problem).toContain('rupees')
   })
 
   test('a home is looked up by its listing code, and a detail the Agency left blank is not known', async () => {
@@ -413,6 +416,28 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(sale).toMatchObject({ 'Price or monthly rent': '₹1,20,00,000', 'Deposit (rent only)': 'does not apply' })
   })
 
+  test('a listing code is found however the Client punctuates it, unless it could be two homes', async () => {
+    const [spaced, joined, odd, exact, either] = await lookUp(
+      ...['r 1', 'R1', 'R-1\0', 'T-11-1', 'T111'].map((code): [string, object] => ['get_home', { code }]),
+    )
+    for (const found of [spaced, joined, odd]) expect(found).toMatchObject({ 'Listing code': 'R-1' })
+    expect(exact).toMatchObject({ 'Listing code': 'T-11-1' })
+    expect(either).toEqual({ problem: 'There is no home with this listing code' })
+  })
+
+  test('a reply is retried if the homes cannot be looked up', async () => {
+    const client = newClient()
+    useTools = async ({ tools }) => void (await tools.get_home!.run({ code: 'R-1' }))
+    await saved.query('alter table listings rename column floor to storey')
+    await channel.deliver(channel.textMessage(client, 1, `Hi ${client}`))
+    await vi.waitFor(() => expect(askedAbout(client)).toHaveLength(1), { timeout: 5000 })
+    await saved.query('alter table listings rename column storey to floor')
+    await jobsDone()
+
+    expect(askedAbout(client).length).toBeGreaterThan(1)
+    expect(repliesTo(client)).toEqual([AI_REPLY])
+  })
+
   test('a hidden home is no longer available, and nothing else is said about it', async () => {
     const [hidden, unknown] = await lookUp(['get_home', { code: 'R-GONE' }], ['get_home', { code: 'R-999' }])
     expect(hidden).toEqual({ problem: 'This home is no longer available' })
@@ -433,7 +458,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
       ['search_homes', { ...need, areas: ['Karol Bagh, Delhi'] }],
       ['get_home', { code: 'X-1' }],
     )
-    expect(search.matching).toBe(5)
+    expect(search.matching).toBe(6)
     expect(codes(search)).not.toContain('X-1')
     expect(area.problem).toContain('Karol Bagh')
     expect(home).toEqual({ problem: 'There is no home with this listing code' })

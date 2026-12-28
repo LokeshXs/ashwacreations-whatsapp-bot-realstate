@@ -1,12 +1,12 @@
 import { z } from 'zod'
 import type { AiTool } from './ai.ts'
 import type { Database } from './db.ts'
-import { findListing, isSameArea, LABELS, parseCode, searchListings, type Listing } from './listings.ts'
+import { BEDROOMS, findListing, isSameArea, LABELS, MIN_PRICE, parseCode, searchListings, type Listing } from './listings.ts'
 import { offer } from './schema.ts'
 
 const HOMES_AT_A_TIME = 3
 
-const tool = <Input>(description: string, input: z.ZodType<Input>, run: (input: Input) => Promise<unknown>): AiTool => ({
+const aiTool = <Input>(description: string, input: z.ZodType<Input>, run: (input: Input) => Promise<unknown>): AiTool => ({
   description,
   input,
   run,
@@ -15,12 +15,12 @@ const tool = <Input>(description: string, input: z.ZodType<Input>, run: (input: 
 /** What the AI can do while answering a Client of this Agency. The Agency is never something the AI chooses. */
 export function toolsFor(db: Database, agencyId: number, areas: string[]): Record<string, AiTool> {
   return {
-    search_homes: tool(
+    search_homes: aiTool(
       'Finds homes that match everything the client wants, cheapest first. Use it only once the client has told you all of it.',
       z.object({
         offer: z.enum(offer.enumValues).describe('sale if they want to buy'),
         areas: z.array(z.string()).min(1).describe('Copied exactly from the list of areas in your instructions'),
-        bedrooms: z.array(z.number()).min(1).describe('2 BHK is 2'),
+        bedrooms: z.array(z.number().min(BEDROOMS.min).max(BEDROOMS.max)).min(1).describe('2 BHK is 2'),
         budget: z
           .int()
           .positive()
@@ -33,8 +33,7 @@ export function toolsFor(db: Database, agencyId: number, areas: string[]): Recor
       async ({ offer, budget, alreadyShown, ...wanted }) => {
         const unknown = wanted.areas.filter((area) => !areas.some((known) => isSameArea(known, area)))
         if (unknown.length > 0) return { problem: `Not in the list of areas: ${unknown.join('; ')}` }
-        // No home costs less, so it must be in lakhs or thousands.
-        if (budget !== null && budget < (offer === 'sale' ? 100_000 : 1000)) {
+        if (budget !== null && budget < MIN_PRICE[offer]) {
           return { problem: 'The budget must be the full amount in rupees' }
         }
         const matching = await searchListings(db, agencyId, { ...wanted, offer, budget })
@@ -44,7 +43,7 @@ export function toolsFor(db: Database, agencyId: number, areas: string[]): Recor
         return { matching: matching.length, homes: homes.map(describe), notShownYet: left.length - homes.length }
       },
     ),
-    get_home: tool(
+    get_home: aiTool(
       'Looks up one home: whether it is still available, and all its details.',
       z.object({ code: z.string().describe('The listing code') }),
       async ({ code }) => {

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { and, eq, getTableColumns, inArray, lte } from 'drizzle-orm'
+import { and, eq, getTableColumns, inArray, lte, sql } from 'drizzle-orm'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { agencies, homeType, listings, offer } from './schema.ts'
 
@@ -23,6 +23,9 @@ export const LABELS: Record<keyof Listing, string> = {
   notes: 'Notes',
   photoLinks: 'Photo links',
 }
+/** In rupees. Less is most likely in lakhs or thousands, and Clients would be told a wrong price. */
+export const MIN_PRICE = { sale: 100_000, rent: 1000 }
+export const BEDROOMS = { min: 0.5, max: 50 }
 const FIELDS = Object.keys(LABELS) as (keyof Listing)[]
 
 type Value = string | number | boolean | Date
@@ -70,8 +73,7 @@ export function checkListing(input: ListingInput): { listing: Listing } | { prob
     notes: optional('notes', (value) => (typeof value === 'string' ? value.trim() : parseText(value))),
     photoLinks: optional('photoLinks', parseLinks) ?? [],
   }
-  // Less is most likely in lakhs or thousands, and Clients would be told a wrong price.
-  if (listing.offer === 'sale' && listing.price && listing.price < 100_000) {
+  if (listing.offer === 'sale' && listing.price && listing.price < MIN_PRICE.sale) {
     problems.push(`${LABELS.price} must be the full amount in rupees, and ${listing.price} is too low for a sale`)
   }
   if (listing.offer === 'sale' && listing.deposit) problems.push(`${LABELS.deposit} must be blank for a home for sale`)
@@ -79,7 +81,7 @@ export function checkListing(input: ListingInput): { listing: Listing } | { prob
 }
 
 /** "a-101" is the same home as "A-101", and invisible characters from copying text don't make it another one. */
-export const parseCode = (value: Value) => parseText(value).replace(/[\u200b-\u200d\u2060]/g, '').toUpperCase()
+export const parseCode = (value: Value) => parseText(value).replace(/[\0\u200b-\u200d\u2060]/g, '').toUpperCase()
 
 function parseText(value: Value) {
   // Excel turns text such as "3/10" into a date.
@@ -109,8 +111,7 @@ function parseNumber(value: Value, min: number, max: number) {
 
 function parseRupees(value: Value) {
   try {
-    // Even a rent is more than this, so less is most likely in thousands.
-    return parseNumber(value, 1000, 100_000_000_000)
+    return parseNumber(value, MIN_PRICE.rent, 100_000_000_000)
   } catch {
     throw new Error(`must be the full amount in rupees, such as 4500000, not "${value}"`)
   }
@@ -126,7 +127,7 @@ function parseAvailableFrom(value: Value) {
 
 function parseBedrooms(value: Value) {
   const number = Number(String(value).replace(/\s*bhk\s*$/i, ''))
-  if (!(number >= 0.5 && number <= 50 && Number.isInteger(number * 2))) throw new Error(`must be a number such as 2 or 2.5, not "${value}"`)
+  if (!(number >= BEDROOMS.min && number <= BEDROOMS.max && Number.isInteger(number * 2))) throw new Error(`must be a number such as 2 or 2.5, not "${value}"`)
   return number
 }
 
@@ -214,12 +215,12 @@ export async function findAreas(db: Pick<Database, 'selectDistinct'>, agencyId: 
   return names.filter((name, i) => names.findIndex((other) => isSameArea(name, other)) === i)
 }
 
-const { id: _id, agencyId: _agencyId, hidden, ...columns } = getTableColumns(listings)
+const { id: _id, agencyId: _agencyId, hidden: _hidden, ...listingColumns } = getTableColumns(listings)
 
 /** The Agency's homes that match everything the Client wants, cheapest first. */
 export async function searchListings(db: Pick<Database, 'select'>, agencyId: number, need: Need): Promise<Listing[]> {
   const rows = await db
-    .select(columns)
+    .select(listingColumns)
     .from(listings)
     .where(
       and(
@@ -234,11 +235,16 @@ export async function searchListings(db: Pick<Database, 'select'>, agencyId: num
   return rows.filter((home) => need.areas.some((area) => isSameArea(area, areaName(home))))
 }
 
-/** The Agency's Listing with this code, even if it's hidden. */
+/** The Agency's Listing with this code, even if it's hidden. "A101" finds A-101, unless it could be another home too. */
 export async function findListing(db: Pick<Database, 'select'>, agencyId: number, code: string) {
-  const [found] = await db
-    .select({ listing: columns, hidden })
+  const found = await db
+    .select({ listing: listingColumns, hidden: listings.hidden })
     .from(listings)
-    .where(and(eq(listings.agencyId, agencyId), eq(listings.code, code)))
-  return found
+    .where(
+      and(
+        eq(listings.agencyId, agencyId),
+        eq(sql`regexp_replace(${listings.code}, '[[:space:]_/.-]', '', 'g')`, code.replace(/[\s_/.-]/g, '')),
+      ),
+    )
+  return found.find(({ listing }) => listing.code === code) ?? (found.length === 1 ? found[0] : undefined)
 }
