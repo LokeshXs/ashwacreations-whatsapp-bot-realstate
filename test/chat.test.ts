@@ -2,12 +2,13 @@ import { createServer, type AddressInfo } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
-import { addAgency, setAgencyFacts } from '../src/agencies.ts'
+import { addAgency, findAgencyByName, setAgencyFacts } from '../src/agencies.ts'
 import type { AiRequest } from '../src/ai.ts'
 import { startApp, type App } from '../src/app.ts'
 import { loadConfig } from '../src/config.ts'
 import { ASK_TO_TYPE } from '../src/conversations.ts'
-import { openDatabase } from '../src/db.ts'
+import { openDatabase, transaction } from '../src/db.ts'
+import { checkListing, saveListing, type ListingInput } from '../src/listings.ts'
 import { fakeTelegram, fakeWhatsApp, type FakeChannel } from './fake-channels.ts'
 
 const ADMIN_URL = 'postgres://bot:bot@127.0.0.1:5433/bot'
@@ -15,6 +16,24 @@ const AI_REPLY = 'Which area do you prefer?'
 /** Shorter than the real ones, to keep the tests quick. */
 const REPLY_TIMES = { REPLY_AFTER_SECONDS: '1', REPLY_AT_MOST_AFTER_SECONDS: '2.5' }
 const NOW = new Date('2026-09-21T14:14:00Z')
+
+const flat = { offer: 'rent', homeType: 'flat', city: 'Pune', area: 'Baner', bedrooms: 2, price: 25000 } as const
+const SUNRISE_HOMES: ListingInput[] = [
+  { ...flat, code: 'R-1', price: 25000, sizeSqFt: 950, parking: 'Covered', deposit: 75000 },
+  { ...flat, code: 'R-2', price: 22000, area: 'baner' },
+  { ...flat, code: 'R-3', price: 24000 },
+  { ...flat, code: 'R-4', price: 20000 },
+  { ...flat, code: 'R-DEAR', price: 25001 },
+  { ...flat, code: 'R-3BHK', price: 20000, bedrooms: 3 },
+  { ...flat, code: 'R-WAKAD', price: 21000, area: 'Wakad' },
+  { ...flat, code: 'R-GONE', price: 19000 },
+  { ...flat, code: 'R-GONE-2', price: 19000, area: 'Aundh' },
+  { ...flat, code: 'S-1', offer: 'sale', price: 12000000 },
+]
+const ANOTHER_AGENCY_HOMES: ListingInput[] = [
+  { ...flat, code: 'X-1', price: 18000 },
+  { ...flat, code: 'X-2', price: 18000, city: 'Delhi', area: 'Karol Bagh' },
+]
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -42,11 +61,28 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
   const ai = async (request: AiRequest) => {
     aiRequests.push(request)
     await beforeAiAnswers?.(request)
+    await useTools?.(request)
     if (failNextAiCall) {
       failNextAiCall = false
       throw new Error('The AI is unavailable')
     }
     return AI_REPLY
+  }
+  let useTools: ((request: AiRequest) => Promise<void>) | undefined
+  /** What the AI is told when it uses these tools, one after another, while answering a Client. */
+  const lookUp = async (...calls: [tool: string, input: object][]) => {
+    const client = newClient()
+    const results: any[] = []
+    useTools = async ({ tools, history }) => {
+      if (!history.some((m) => m.text.includes(client))) return
+      for (const [name, input] of calls) {
+        const checked = tools[name]!.input.safeParse(input) // as the AI SDK does
+        results.push(checked.success ? await tools[name]!.run(checked.data) : 'invalid')
+      }
+    }
+    await channel.deliver(channel.textMessage(client, 1, `Hi ${client}`))
+    await jobsDone()
+    return results
   }
   /** Makes the AI wait before replying in chats containing this text, until the returned function is called. */
   const holdAi = (text: string) => {
@@ -67,6 +103,15 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await addAgency(db, 'Sunrise Homes', channel.name, channel.address)
     await setAgencyFacts(db, 'Another Agency', '+91 11 5555 0000', 'Office: Karol Bagh, Delhi')
     await setAgencyFacts(db, 'Sunrise Homes', '+91 20 5555 0100', 'Office: 12 Baner Road, Pune. Open 10 am to 7 pm, closed on Sundays.')
+    for (const [name, homes] of [['Sunrise Homes', SUNRISE_HOMES], ['Another Agency', ANOTHER_AGENCY_HOMES]] as const) {
+      const { id } = await findAgencyByName(db, name)
+      for (const home of homes) {
+        const checked = checkListing(home)
+        if ('problems' in checked) throw new Error(checked.problems.join())
+        await transaction(db, (tx) => saveListing(tx, id, checked.listing))
+      }
+    }
+    await db.$client.query(`update listings set hidden = true where code like 'R-GONE%'`)
     await db.$client.end()
     const config = loadConfig({ CHANNEL: channel.name, DATABASE_URL: databaseUrl, ...channel.env, ...REPLY_TIMES, AI_API_KEY: 'test-key' })
     app = await startApp(config, { fetch: channel.fetch, now: () => time, ai })
@@ -81,6 +126,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
 
   afterEach(() => {
     beforeAiAnswers = undefined
+    useTools = undefined
     time = NOW
   })
 
@@ -300,6 +346,97 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     const { instructions, history } = askedAbout(client)[0]!
     expect(instructions).not.toContain(client)
     expect(history).toEqual([{ from: 'client', text: attack }])
+  })
+
+  const need = { offer: 'rent', areas: ['Baner, Pune'], bedrooms: [2], budget: 25000, alreadyShown: [] }
+  const codes = (result: any) => result.homes.map((h: any) => h['Listing code'])
+
+  test('a search finds homes that match exactly, up to 3 at a time', async () => {
+    const [first, more, none] = await lookUp(
+      ['search_homes', need],
+      ['search_homes', { ...need, alreadyShown: ['R-4', 'R-2', 'r-3'] }],
+      ['search_homes', { ...need, bedrooms: [5] }],
+    )
+    expect(codes(first)).toEqual(['R-4', 'R-2', 'R-3'])
+    expect(first).toMatchObject({ matching: 4, notShownYet: 1 })
+    expect(codes(more)).toEqual(['R-1'])
+    expect(more).toMatchObject({ matching: 4, notShownYet: 0 })
+    expect(none).toEqual({ matching: 0, homes: [], notShownYet: 0 })
+  })
+
+  test('a search can cover several areas or bedrooms, any budget, and homes for sale', async () => {
+    const [areas, bedrooms, anyBudget, sale] = await lookUp(
+      ['search_homes', { ...need, areas: ['wakad, pune', 'Baner, Pune'], budget: 21000 }],
+      ['search_homes', { ...need, bedrooms: [2, 3], budget: 20000 }],
+      ['search_homes', { ...need, budget: null, alreadyShown: ['R-1', 'R-2', 'R-3', 'R-4'] }],
+      ['search_homes', { ...need, offer: 'sale', budget: 12000000 }],
+    )
+    expect(codes(areas)).toEqual(['R-4', 'R-WAKAD'])
+    expect(codes(bedrooms)).toEqual(['R-3BHK', 'R-4'])
+    expect(codes(anyBudget)).toEqual(['R-DEAR'])
+    expect(codes(sale)).toEqual(['S-1'])
+  })
+
+  test('a search needs all of what the Client wants, a known area and the budget in rupees', async () => {
+    const results = await lookUp(
+      ...['offer', 'areas', 'bedrooms', 'budget'].map((missing): [string, object] => ['search_homes', { ...need, [missing]: undefined }]),
+      ['search_homes', { ...need, areas: [] }],
+      ['search_homes', { ...need, bedrooms: [] }],
+      ['search_homes', { ...need, areas: ['Banner'] }],
+      ['search_homes', { ...need, budget: 25 }],
+      ['search_homes', { ...need, offer: 'sale', budget: 50 }],
+    )
+    expect(results.slice(0, 6)).toEqual(Array(6).fill('invalid'))
+    expect(results[6].problem).toContain('Banner')
+    expect(results[7].problem).toContain('rupees')
+    expect(results[8].problem).toContain('rupees')
+  })
+
+  test('a home is looked up by its listing code, and a detail the Agency left blank is not known', async () => {
+    const [home, sale] = await lookUp(['get_home', { code: ' r-1 ' }], ['get_home', { code: 'S-1' }])
+    expect(home).toEqual({
+      'Listing code': 'R-1',
+      'Sale or rent': 'rent',
+      'Home type': 'flat',
+      City: 'Pune',
+      Area: 'Baner',
+      'Bedrooms (BHK)': 2,
+      'Price or monthly rent': '₹25,000 per month',
+      'Size in sq ft': 950,
+      Floor: 'not known',
+      Furnishing: 'not known',
+      Parking: 'Covered',
+      'Deposit (rent only)': '₹75,000',
+      'Available from': 'not known',
+      Notes: 'not known',
+    })
+    expect(sale).toMatchObject({ 'Price or monthly rent': '₹1,20,00,000', 'Deposit (rent only)': 'does not apply' })
+  })
+
+  test('a hidden home is no longer available, and nothing else is said about it', async () => {
+    const [hidden, unknown] = await lookUp(['get_home', { code: 'R-GONE' }], ['get_home', { code: 'R-999' }])
+    expect(hidden).toEqual({ problem: 'This home is no longer available' })
+    expect(unknown).toEqual({ problem: 'There is no home with this listing code' })
+  })
+
+  test("another Agency's homes and areas never appear", async () => {
+    const client = newClient()
+    await channel.deliver(channel.textMessage(client, 1, `Hi ${client}`))
+    await jobsDone()
+    const { instructions } = askedAbout(client)[0]!
+    expect(instructions).toContain('Baner, Pune; Wakad, Pune') // once each, and not Aundh, where the only home is hidden
+    expect(instructions).not.toContain('Karol Bagh')
+    expect(instructions).not.toContain('Aundh')
+
+    const [search, area, home] = await lookUp(
+      ['search_homes', { ...need, budget: null }],
+      ['search_homes', { ...need, areas: ['Karol Bagh, Delhi'] }],
+      ['get_home', { code: 'X-1' }],
+    )
+    expect(search.matching).toBe(5)
+    expect(codes(search)).not.toContain('X-1')
+    expect(area.problem).toContain('Karol Bagh')
+    expect(home).toEqual({ problem: 'There is no home with this listing code' })
   })
 
   test('a retried reply covers all the messages', async () => {

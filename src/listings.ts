@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, getTableColumns, inArray, lte } from 'drizzle-orm'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { agencies, homeType, listings, offer } from './schema.ts'
 
@@ -188,4 +188,57 @@ export async function applyChanges(db: Database, agencyId: number, newList: List
 export async function saveListing(tx: Transaction, agencyId: number, listing: Listing) {
   const values = { ...listing, agencyId, hidden: false }
   await tx.insert(listings).values(values).onConflictDoUpdate({ target: [listings.agencyId, listings.code], set: values })
+}
+
+export type Need = {
+  offer: Listing['offer']
+  /** As named by `findAreas`. */
+  areas: string[]
+  bedrooms: number[]
+  /** The most the Client would pay, in rupees. Null for any price. */
+  budget: number | null
+}
+
+const areaName = ({ area, city }: Pick<Listing, 'area' | 'city'>) => `${area}, ${city}`
+/** Agencies don't always type an area the same way. */
+export const isSameArea = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/** The areas where the Agency has homes to offer, with their city as two cities can have the same area. */
+export async function findAreas(db: Pick<Database, 'selectDistinct'>, agencyId: number) {
+  const rows = await db
+    .selectDistinct({ area: listings.area, city: listings.city })
+    .from(listings)
+    .where(and(eq(listings.agencyId, agencyId), eq(listings.hidden, false)))
+    .orderBy(listings.city, listings.area)
+  const names = rows.map(areaName)
+  return names.filter((name, i) => names.findIndex((other) => isSameArea(name, other)) === i)
+}
+
+const { id: _id, agencyId: _agencyId, hidden, ...columns } = getTableColumns(listings)
+
+/** The Agency's homes that match everything the Client wants, cheapest first. */
+export async function searchListings(db: Pick<Database, 'select'>, agencyId: number, need: Need): Promise<Listing[]> {
+  const rows = await db
+    .select(columns)
+    .from(listings)
+    .where(
+      and(
+        eq(listings.agencyId, agencyId),
+        eq(listings.hidden, false),
+        eq(listings.offer, need.offer),
+        inArray(listings.bedrooms, need.bedrooms),
+        need.budget === null ? undefined : lte(listings.price, need.budget),
+      ),
+    )
+    .orderBy(listings.price, listings.code)
+  return rows.filter((home) => need.areas.some((area) => isSameArea(area, areaName(home))))
+}
+
+/** The Agency's Listing with this code, even if it's hidden. */
+export async function findListing(db: Pick<Database, 'select'>, agencyId: number, code: string) {
+  const [found] = await db
+    .select({ listing: columns, hidden })
+    .from(listings)
+    .where(and(eq(listings.agencyId, agencyId), eq(listings.code, code)))
+  return found
 }

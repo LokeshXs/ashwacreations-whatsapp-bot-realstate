@@ -7,8 +7,10 @@ import { NotSentError, type Channel, type IncomingMessage } from './channel.ts'
 import type { ReplyTimes } from './config.ts'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { instructionsFor } from './instructions.ts'
+import { findAreas } from './listings.ts'
 import { logError } from './log.ts'
 import { agencies, agencyChannels, clients, messages } from './schema.ts'
+import { toolsFor } from './tools.ts'
 
 // There is no text to tell the Client's language from, so it is in English and Hinglish.
 export const ASK_TO_TYPE =
@@ -175,8 +177,13 @@ export async function startConversations(
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
+    const areas = await findAreas(db, agency.id)
     const stopTyping = keepTyping(to)
-    const text = await ai({ instructions: instructionsFor(agency, isFirstReply), history }).finally(stopTyping)
+    const text = await ai({
+      instructions: instructionsFor(agency, areas, isFirstReply),
+      history,
+      tools: toolsFor(db, agency.id, areas),
+    }).finally(stopTyping)
     return unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text
   }
 
