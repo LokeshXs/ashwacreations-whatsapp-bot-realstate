@@ -153,6 +153,7 @@ export async function startConversations(
         .returning({ id: messages.id })
       // Only possible if this job outlived its expiry and another took over.
       if (answered.length < messageIds.length) throw new Error('Some of the messages were answered meanwhile')
+      if (asksName) await tx.update(clients).set({ nameAskedAt: now() }).where(eq(clients.id, clientId))
       const [saved] = await tx
         .insert(messages)
         .values({ clientId, direction: 'out', text, at: now() })
@@ -167,13 +168,12 @@ export async function startConversations(
     } catch (error) {
       // After any other error the reply may have arrived. A missing reply is better than a repeated one.
       if (error instanceof NotSentError) {
-        await release(messageIds, replyId)
+        await release(messageIds, replyId, asksName ? clientId : undefined)
         throw error
       }
       unsure = error
     }
-    if (asksName) await db.update(clients).set({ nameAskedAt: now() }).where(eq(clients.id, clientId))
-    // Before the unsure delivery is reported, as the reply says that they are coming and the job isn't repeated.
+    // Before anything else can fail, as the reply says that they are coming and the job isn't repeated.
     if (photoLinks.length > 0) await sendPhotos(clientId, chat, photoLinks)
     if (unsure) throw unsure
     await db.update(messages).set({ channelMessageId }).where(eq(messages.id, replyId))
@@ -211,7 +211,7 @@ export async function startConversations(
   }
 
   async function composeReply(
-    { agency, client, to }: { agency: Agency; client: Client; to: { channelClientId: string } },
+    { agency, client }: { agency: Agency; client: Client },
     unanswered: SavedMessage[],
   ): Promise<Extras & { text: string }> {
     const extras: Extras = { photoLinks: [], asksName: false }
@@ -227,14 +227,15 @@ export async function startConversations(
       const text = isFirstReply ? `Hi, I'm the automated assistant of ${agency.name}. ${ASK_TO_TYPE}` : ASK_TO_TYPE
       return { text, ...extras }
     }
-    const lastAt = earlier[0]?.at
+    // Not counting a photo or voice note, as nothing was asked about the need then.
+    const lastAt = earlier.find((m) => m.text !== null && m.text !== ASK_TO_TYPE)?.at
     const isReturning = lastAt !== undefined && now().getTime() - lastAt.getTime() > RETURNING_AFTER_MS
     const history = [...earlier.reverse(), ...unanswered].map(({ direction, text }) => ({
       from: direction === 'in' ? ('client' as const) : ('bot' as const),
       text: text ?? '(sent something other than text)',
     }))
     const areas = await findAreas(db, agency.id)
-    const stopTyping = keepTyping(to)
+    const stopTyping = keepTyping(client)
     const text = await ai({
       instructions: instructionsFor(agency, areas, { isFirstReply, checkNeed: isReturning && client.need !== null }),
       history,
@@ -253,7 +254,7 @@ export async function startConversations(
   }
 
   /** Makes the messages unanswered again, so that the retried job replies to them. */
-  async function release(messageIds: number[], replyId: number) {
+  async function release(messageIds: number[], replyId: number, notAskedName?: number) {
     // shortcut: gives up after 30 seconds without a database, leaving the messages marked as answered.
     // Ticket 11 (outages) should cover longer ones.
     const deadline = Date.now() + 30_000
@@ -261,6 +262,7 @@ export async function startConversations(
       try {
         return await transaction(db, async (tx) => {
           await tx.delete(messages).where(eq(messages.id, replyId))
+          if (notAskedName) await tx.update(clients).set({ nameAskedAt: null }).where(eq(clients.id, notAskedName))
           await tx.update(messages).set({ answeredAt: null }).where(inArray(messages.id, messageIds))
         })
       } catch (error) {

@@ -626,6 +626,12 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(await savedAbout(client)).toEqual([notALead])
   })
 
+  test('an area too long to save whole is cut, even in the middle of an emoji', async () => {
+    const { client, results } = await chatUsing(['save_need', { offer: null, areas: ['a'.repeat(99) + '😀'], bedrooms: [], budget: null }])
+    expect(results[0]).toMatchObject({ saved: true })
+    expect((await savedAbout(client))[0].need.areas[0]).toMatch(/^a{99}/)
+  })
+
   test('the Listings a Client asked about are saved, and make them a Lead', async () => {
     const { client } = await chatUsing(
       ...['R-1', 'R-GONE', 'r1', 'X-1', 'R-999'].map((code): [string, object] => ['get_home', { code }]),
@@ -661,16 +667,25 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     for (const { aboutClient } of [sameDay!, returned!, after!]) {
       expect(aboutClient).toBe('Name: Asha. Wants: to rent, 2 BHK, in Wakad, Pune, up to ₹21,000 per month')
     }
-    const asks = 'still looking for the same'
+    const asks = 'They are back after a while'
     expect([first, sameDay, returned, after].map((r) => r!.instructions.includes(asks))).toEqual([false, false, true, false])
     expect(returned!.instructions).not.toContain('Asha') // it comes from the Client
+  })
+
+  test('a returning Client who first sends something other than text is asked about the need when they write', async () => {
+    const { client } = await chatUsing(['search_homes', need])
+    time = new Date(NOW.getTime() + 48 * 3600_000)
+    await channel.deliver(channel.photoMessage(client, 2))
+    await jobsDone()
+    await continueChat(client, 3)
+    expect(askedAbout(client).at(-1)!.instructions).toContain('They are back after a while')
   })
 
   test('a returning Client without a saved need is not asked about one', async () => {
     const { client } = await chatUsing()
     time = new Date(NOW.getTime() + 48 * 3600_000)
     await continueChat(client, 2)
-    expect(askedAbout(client)[1]!.instructions).not.toContain('still looking for the same')
+    expect(askedAbout(client)[1]!.instructions).not.toContain('They are back after a while')
   })
 
   test('a retried reply covers all the messages', async () => {

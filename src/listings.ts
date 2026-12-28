@@ -83,7 +83,7 @@ export function checkListing(input: ListingInput): { listing: Listing } | { prob
 /** "a-101" is the same home as "A-101", and invisible characters from copying text don't make it another one. */
 export const parseCode = (value: Value) => parseText(value).replace(/[\0\u200b-\u200d\u2060]/g, '').toUpperCase()
 
-function parseText(value: Value) {
+export function parseText(value: Value) {
   // Excel turns text such as "3/10" into a date.
   if (value instanceof Date) throw new Error('must be text, but is a date. In Excel, format the cell as text and type it again')
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'

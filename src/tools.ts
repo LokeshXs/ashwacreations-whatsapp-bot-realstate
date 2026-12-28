@@ -10,6 +10,7 @@ import {
   LABELS,
   MIN_PRICE,
   parseCode,
+  parseText,
   rupees,
   searchListings,
   type Listing,
@@ -30,8 +31,8 @@ const budgetIn = 'The most they would pay, in rupees, per month for rent. 25k is
 const isTooLow = (budget: number, offer: Listing['offer']) => budget < MIN_PRICE[offer]
 const BUDGET_TOO_LOW = { problem: 'The budget must be the full amount in rupees' }
 
-/** Postgres can't store NUL. */
-const clean = (text: string) => text.replaceAll('\0', '').trim().replace(/\s+/g, ' ').slice(0, 100)
+/** Text from the Client, without what Postgres can't store (NUL and half an emoji). It's cut, as it goes into every AI call. */
+const clean = (text: string) => parseText(text.replaceAll('\0', '')).slice(0, 100).toWellFormed()
 
 /** What goes along with the AI's reply once it is sent. The tools send nothing, as the reply may still be retried. */
 export type Extras = { photoLinks: string[]; asksName: boolean }
@@ -42,7 +43,8 @@ export function toolsFor(db: Database, client: Client, areas: string[], now: Dat
   let nameKnown = client.name !== null
   let photosOf: string | undefined
 
-  async function findOffered(code: string): Promise<{ home?: Listing; problem?: string }> {
+  /** Also saves that the Client asked about it, even if it is no longer available. */
+  async function findAskedAbout(code: string): Promise<{ home?: Listing; problem?: string }> {
     const found = await findListing(db, agencyId, parseCode(code))
     if (!found) return { problem: 'There is no home with this listing code' }
     await saveInterest(db, client.id, found.id, now)
@@ -54,7 +56,7 @@ export function toolsFor(db: Database, client: Client, areas: string[], now: Dat
   function askName() {
     if (nameKnown || client.nameAskedAt) return {}
     extras.asksName = true
-    return { askName: 'You do not know their name yet. End this reply by asking for it, and ask nothing else.' }
+    return { askName: 'You do not know their name yet. Say everything else you need to first, including any offer of more homes or of an agent, then end this reply by asking for their name.' }
   }
 
   return {
@@ -91,7 +93,7 @@ export function toolsFor(db: Database, client: Client, areas: string[], now: Dat
       'Looks up one home: whether it is still available, and all its details.',
       z.object({ code: z.string().describe('The listing code') }),
       async ({ code }) => {
-        const { problem, home } = await findOffered(code)
+        const { problem, home } = await findAskedAbout(code)
         return home ? { ...describe(home), ...askName() } : { problem }
       },
     ),
@@ -99,7 +101,7 @@ export function toolsFor(db: Database, client: Client, areas: string[], now: Dat
       'Sends the client the photos of one home, right after your reply. Use it when they ask to see a home or show interest in one, not when you list search results.',
       z.object({ code: z.string().describe('The listing code') }),
       async ({ code }) => {
-        const { problem, home } = await findOffered(code)
+        const { problem, home } = await findAskedAbout(code)
         if (!home) return { problem }
         if (home.photoLinks.length === 0) return { ...describe(home), photos: 'none, the agency has not given any', ...askName() }
         if (photosOf !== undefined && photosOf !== home.code) {
@@ -126,6 +128,7 @@ export function toolsFor(db: Database, client: Client, areas: string[], now: Dat
         if (!need.offer && need.areas.length === 0 && need.bedrooms.length === 0 && need.budget === null) {
           return { problem: 'They have not said what they want yet' }
         }
+        // The lower minimum if we don't know which yet.
         if (typeof need.budget === 'number' && isTooLow(need.budget, need.offer ?? 'rent')) return BUDGET_TOO_LOW
         await saveNeed(db, client.id, need, now)
         const isComplete = need.offer && need.areas.length > 0 && need.bedrooms.length > 0 && need.budget !== null

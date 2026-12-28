@@ -33,9 +33,9 @@ export const clients = pgTable(
     channel: channel().notNull(),
     channelClientId: text('channel_client_id').notNull(),
     phone: text(),
-    /** As the Client gave it. */
+    /** As the Client gave it, cut if very long. */
     name: text(),
-    /** The Bot asks for it once only. */
+    /** When the Bot asked for the name, which it does only once. */
     nameAskedAt: timestamp('name_asked_at', { withTimezone: true }),
     /** What the Client wants now. Replaced when they change their mind. */
     need: jsonb().$type<SavedNeed>(),

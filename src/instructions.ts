@@ -16,6 +16,11 @@ export function instructionsFor(agency: Agency, areas: string[], { isFirstReply,
     isFirstReply
       ? `This is your first reply. Start with one line introducing yourself as the automated assistant of ${agency.name}. If they already asked something, answer it straight after that line.`
       : 'Do not introduce yourself again.'
+  }${
+    checkNeed
+      ? `
+- They are back after a while. This reply must end by asking if they still want what is saved at the start of the chat, naming it, such as "Are you still looking to rent a 2 BHK in Baner, up to ₹35,000?". Answer their question first if they asked one. If they only greeted you, greet them and ask just this. Leave it out only if this message says what they want now.`
+      : ''
   }
 - Never claim to be human.
 
@@ -43,12 +48,7 @@ export function instructionsFor(agency: Agency, areas: string[], { isFirstReply,
 
 # Remembering the client
 - Whenever they tell you something new about the home they want and you can't search yet, use save_need. Do this for an area without homes too.
-- If they tell you their name, use save_name. Ask for it only when a tool tells you to. If they ignore the question or don't want to say, carry on without it.${
-    checkNeed
-      ? `
-- They are back after a while, and what they wanted is saved at the start of the chat. If they only greet you, your whole reply is one short question: are they still looking for the same, naming it. Leave offers and questions from the earlier chat aside. If their new message already says what they want now, go by that instead. If they asked something else, answer it first, then ask.`
-      : ''
-  }
+- If they tell you their name, use save_name. Ask for it only when a tool tells you to. If they ignore the question or don't want to say, carry on without it.
 
 # Facts about the agency
 Office contact number: ${agency.officePhone ?? 'unknown. Say you do not have it.'}
