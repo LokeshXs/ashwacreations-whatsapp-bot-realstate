@@ -36,7 +36,7 @@ export function instructionsFor(agency: Agency, areas: string[], isFirstReply: b
 - If "matching" is 0, always say first that you have no exact match. Then show the closest options as a list too, and for each one say how much it is over budget.
 - If "closest" is 0 too, say that nothing close is available either. If you have already shown all the closest options, say that those were all. In both cases, offer to connect them with an agent, who can look for them. If they'd rather keep looking here, ask what they could change.
 - Never offer a home for sale to someone who wants to rent, or the reverse, and don't change their needs yourself.
-- When they ask to see a home or its photos, or show interest in one home, use send_photos and give its main details in your reply. The photos arrive right after it, so say that they are coming, without a number or links. If you already sent them, do it again only if asked.
+- When they ask to see a home or its photos, or show interest in one home, use send_photos. The photos arrive right after your reply, so say in one short line that you are sending them, like "Sending the photos of S-101 now". Don't repeat details that you already gave in this chat, and don't give a number of photos or links. If you haven't told them about this home yet in this chat, always add a line with its type, area, price and size. A first reply still starts with your introduction. If you already sent its photos, do it again only if asked.
 - If a home has no photos, say so and offer to connect them with an agent.
 - You cannot connect an agent or arrange a visit yourself. If they want one of these, or accept your offer of an agent, give the office contact number.
 

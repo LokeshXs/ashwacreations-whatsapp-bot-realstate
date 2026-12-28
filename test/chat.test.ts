@@ -23,14 +23,14 @@ const SUNRISE_HOMES: ListingInput[] = [
   { ...flat, code: 'R-1', price: 25000, sizeSqFt: 950, parking: 'Covered', deposit: 75000, photoLinks: links(1, 2, 3, 4, 5, 6).join(' ') },
   { ...flat, code: 'R-2', price: 22000, area: 'baner' },
   { ...flat, code: 'R-3', price: 24000, photoLinks: links(1, 'broken', 3).join(' ') },
-  { ...flat, code: 'R-4', price: 20000 },
+  { ...flat, code: 'R-4', price: 20000, photoLinks: links('drops-once', 2).join(' ') },
   { ...flat, code: 'R-DEAR', price: 25001, photoLinks: links('broken-1', 'broken-2').join(' ') },
   { ...flat, code: 'R-3BHK', price: 20000, bedrooms: 3 },
   { ...flat, code: 'R-WAKAD', price: 21000, area: 'Wakad', photoLinks: links('slow', 2, 3).join(' ') },
   { ...flat, code: 'R-GONE', price: 19000, photoLinks: links(1).join(' ') },
   { ...flat, code: 'R-GONE-2', price: 19000, area: 'Aundh' },
   { ...flat, code: 'T-1-11', price: 90000, photoLinks: links('gateway').join(' ') },
-  { ...flat, code: 'T-11-1', price: 90000, area: 'Wakad' },
+  { ...flat, code: 'T-11-1', price: 90000, area: 'Wakad', photoLinks: links('drops').join(' ') },
   { ...flat, code: 'S-1', offer: 'sale', price: 12000000 },
 ]
 const ANOTHER_AGENCY_HOMES: ListingInput[] = [
@@ -556,8 +556,14 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(photosTo(client)).toEqual(links('gateway'))
   })
 
-  test('a Client is told if none of the photos could be sent', async () => {
-    const { client } = await chatUsing(['send_photos', { code: 'R-DEAR' }])
+  test('a photo is sent again if the connection drops', async () => {
+    const { client } = await chatUsing(['send_photos', { code: 'R-4' }])
+    expect(repliesTo(client)).toEqual([AI_REPLY])
+    expect(photosTo(client)).toEqual(links('drops-once', 2))
+  })
+
+  test.each(['R-DEAR', 'T-11-1'])('a Client is told if none of the photos could be sent (%s)', async (code) => {
+    const { client } = await chatUsing(['send_photos', { code }])
     expect(repliesTo(client)).toEqual([AI_REPLY, expect.stringContaining('+91 20 5555 0100')])
     expect((await messagesOf(client)).map((m) => m.text).slice(1)).toEqual(repliesTo(client))
   })
@@ -667,6 +673,11 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
   })
 
   if (channel.name === 'telegram') {
+    test('the Client sees that the Bot is typing again before each photo', async () => {
+      const { client } = await chatUsing(['send_photos', { code: 'R-3' }])
+      expect(channel.typing!.filter((c) => c === client)).toHaveLength(1 + 3)
+    })
+
     test('the Client sees that the Bot is typing until the reply arrives', async () => {
       const client = newClient()
       const timesShown = () => channel.typing!.filter((c) => c === client).length

@@ -120,7 +120,7 @@ For the pilot, every alert goes to one Agent's personal WhatsApp, sent from the 
 
 ### Sending photos
 
-- The Bot sends photos only when a Client asks to see a home or shows interest in it: up to 5, with the main details.
+- The Bot sends photos only when a Client asks to see a home or shows interest in it: up to 5, with the main details if the Client has not had them yet.
 - If a listing has no photos, the Bot says so and offers to connect an Agent.
 - Photo links must open without a login.
 

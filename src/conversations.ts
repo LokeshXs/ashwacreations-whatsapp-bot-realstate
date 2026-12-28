@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { fromDrizzle, type PgBoss } from 'pg-boss'
 import { findAgencyId, type Agency } from './agencies.ts'
 import type { Ai } from './ai.ts'
-import { NotSentError, type Channel, type IncomingMessage, type Recipient } from './channel.ts'
+import { isConnectionLost, NotSentError, type Channel, type IncomingMessage, type Recipient } from './channel.ts'
 import type { ReplyTimes } from './config.ts'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { instructionsFor } from './instructions.ts'
@@ -20,6 +20,9 @@ const photosFailed = (officePhone: string | null) =>
   officePhone
     ? `Sorry, the photos could not be sent. Please contact our office for them: ${officePhone}. / Maaf kijiye, photos nahi bhej paaye. Kripya hamare office se sampark karein.`
     : 'Sorry, the photos could not be sent. / Maaf kijiye, photos nahi bhej paaye.'
+
+/** Dropped connections are retried only this long, so that the job finishes before it expires. */
+const RETRY_PHOTOS_FOR_MS = 8000
 
 /** Keeps the size and cost of an AI call steady in a long chat. */
 const HISTORY_LIMIT = 50
@@ -176,17 +179,26 @@ export async function startConversations(
     { address, to, agency }: { address: string; to: Recipient; agency: Agency },
     links: string[],
   ) {
-    let refused = 0
+    const retryUntil = Date.now() + RETRY_PHOTOS_FOR_MS
+    let failed = 0
     for (const link of links) {
+      const stopTyping = keepTyping(to)
       try {
-        await channel.sendPhoto(address, to, link)
+        await channel.sendPhoto(address, to, link).catch(async (error) => {
+          if (!isConnectionLost(error) || Date.now() > retryUntil) throw error
+          // It may have arrived, but unlike a reply, a photo that comes twice is better than none.
+          await sleep(1000)
+          await channel.sendPhoto(address, to, link)
+        })
       } catch (error) {
-        // After any other error the photo may have arrived.
-        if (error instanceof NotSentError) refused++
+        // After any other error, such as no answer in time, the photo has probably arrived.
+        if (error instanceof NotSentError || isConnectionLost(error)) failed++
         logError(`Sending the photo ${link} failed:`, error)
+      } finally {
+        stopTyping()
       }
     }
-    if (refused < links.length) return
+    if (failed < links.length) return
     const text = photosFailed(agency.officePhone)
     const channelMessageId = await channel.send(address, to, text)
     await db.insert(messages).values({ clientId, direction: 'out', channelMessageId, text, at: now() })

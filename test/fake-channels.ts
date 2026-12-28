@@ -12,7 +12,7 @@ export type FakeChannel = {
   phoneOf(client: string): string | null
   fetch: typeof fetch
   sent: Sent[]
-  /** The link decides what happens: "broken" is refused, "slow" never gets an answer, and "gateway" is sent but answered with an error. */
+  /** The link decides what happens: "broken" is refused, "slow" never gets an answer, "drops" loses the connection every time and "drops-once" the first time, and "gateway" is sent but answered with an error. */
   photos: { to: string; link: string }[]
   /** The Clients who were shown that the Bot is typing, once for each time. Telegram only. */
   typing?: string[]
@@ -29,6 +29,15 @@ export type FakeChannel = {
 const AT = 1_790_000_000 // 2026-09-21T14:13:20Z
 
 const WHATSAPP_NUMBER = '106540352242922'
+
+const dropped = new Set<string>()
+function dropConnection(link: string, to: string) {
+  const again = dropped.has(link + to)
+  dropped.add(link + to)
+  if (link.includes('drops') && !(again && link.includes('drops-once'))) {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) })
+  }
+}
 
 const neverAnswers = (signal?: AbortSignal | null) =>
   new Promise<never>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)))
@@ -92,6 +101,7 @@ export function fakeTelegram(): FakeChannel {
         if (body.photo.includes('broken')) {
           return json({ ok: false, error_code: 400, description: 'Bad Request: failed to get HTTP URL content' }, 400)
         }
+        dropConnection(body.photo, String(body.chat_id))
         if (body.photo.includes('slow')) return neverAnswers(init?.signal)
         channel.photos.push({ to: String(body.chat_id), link: body.photo })
         if (body.photo.includes('gateway')) return new Response('Bad Gateway', { status: 502 })
@@ -171,6 +181,7 @@ export function fakeWhatsApp(port: number) {
       const to = request.to ?? request.recipient
       if (request.type === 'image') {
         if (request.image.link.includes('broken')) return json({ error: { message: 'Media upload error', code: 131053 } }, 400)
+        dropConnection(request.image.link, to)
         if (request.image.link.includes('slow')) return neverAnswers(init?.signal)
         channel.photos.push({ to, link: request.image.link })
         if (request.image.link.includes('gateway')) return new Response('Bad Gateway', { status: 502 })

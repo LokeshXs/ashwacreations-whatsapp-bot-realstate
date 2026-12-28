@@ -31,6 +31,10 @@ export type Channel = {
 export const PHOTO_TIMEOUT_MS = 5000
 
 export class NotSentError extends Error {}
+class NotConnectedError extends NotSentError {}
+
+/** The connection couldn't be made, or dropped before the answer. `fetch` throws a TypeError for the second. */
+export const isConnectionLost = (error: unknown) => error instanceof NotConnectedError || error instanceof TypeError
 
 const NEVER_CONNECTED = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']
 
@@ -51,7 +55,7 @@ export async function postJson(
     })
   } catch (error) {
     const code = ((error as Error).cause as { code?: string } | undefined)?.code
-    if (code && NEVER_CONNECTED.includes(code)) throw new NotSentError(`Could not connect: ${code}`)
+    if (code && NEVER_CONNECTED.includes(code)) throw new NotConnectedError(`Could not connect: ${code}`)
     throw error
   }
   // A 5xx can come from a gateway after the message was accepted, so it doesn't prove anything.
