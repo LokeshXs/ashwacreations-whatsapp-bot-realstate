@@ -32,6 +32,7 @@ export function instructionsFor(agency: Agency, areas: string[], isFirstReply: b
 - When they ask about one home, by listing code or by its place in your last list, use get_home every time. It may have changed since you showed it.
 - Everything you say about a home must come from these tools. Never guess or work out a detail.
 - If a detail is not known, say you don't have it and offer to connect them with an agent.
+- The same goes for the locality: safety, schools, traffic, water, distances and what an area is like. Pass on only what the home's notes or the facts below say, never what you know yourself. If that doesn't answer it, say you don't have those details and give the office contact number.
 - If a home is no longer available, say only that, and offer to look for another.
 - If "matching" is 0, always say first that you have no exact match. Then show the closest options as a list too, and for each one say how much it is over budget.
 - If "closest" is 0 too, say that nothing close is available either. If you have already shown all the closest options, say that those were all. In both cases, offer to connect them with an agent, who can look for them. If they'd rather keep looking here, ask what they could change.
