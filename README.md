@@ -37,7 +37,8 @@ Needs Node.js 22.18 or newer, and Docker.
    npm run agent -- "Sunrise Homes" @asha_rao Mon,Tue,Wed,Thu,Fri,Sat 10:00 19:00
    ```
 
-   For an Agent without a username, give their numeric Telegram ID instead. Without an Agent, the Bot gives Clients the
+   For an Agent without a username, give their numeric Telegram ID instead. On WhatsApp, give the Agent's number in digits only,
+   such as 919800000001. Without an Agent, the Bot gives Clients the
    office contact number.
 
 Database changes are applied on start.

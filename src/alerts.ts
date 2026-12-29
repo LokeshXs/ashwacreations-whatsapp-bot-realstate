@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { and, asc, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, isNotNull, isNull, lte } from 'drizzle-orm'
 import type { Channel } from './channel.ts'
 import { transaction, type Database, type Transaction } from './db.ts'
 import { describeClient } from './leads.ts'
@@ -15,9 +15,9 @@ export type WorkingHours = {
   closesAt: string
 }
 
-export type Reason = (typeof alertReason.enumValues)[number]
+type AlertReason = (typeof alertReason.enumValues)[number]
 
-const REASONS: Record<Reason, string> = {
+const REASONS: Record<AlertReason, string> = {
   person: 'wants to talk to a person',
   visit: 'wants to visit a home',
   price: 'wants to negotiate the price',
@@ -47,7 +47,9 @@ function nextWorkingTime({ days, opensAt, closesAt }: WorkingHours, at: Date): D
 }
 
 /** When the Agent will contact the Client, in words. */
-function describeDue(dueAt: Date, now: Date) {
+function describeContact(alertDueAt: Date, hours: WorkingHours, now: Date) {
+  // Once the alert is sent, the Agent can call at any time while the Agency is open.
+  const dueAt = alertDueAt > now ? alertDueAt : nextWorkingTime(hours, now)
   if (dueAt.getTime() - now.getTime() <= DETAILS_WAIT_MS) return 'shortly'
   const format = (options: Intl.DateTimeFormatOptions) => dueAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', ...options })
   const day = `${format({ weekday: 'long' })}, ${format({ day: 'numeric', month: 'long' })}`
@@ -63,7 +65,7 @@ function describeDue(dueAt: Date, now: Date) {
  */
 export async function requestAlert(
   db: Database,
-  request: { clientId: number; reason: Reason; listingId: number | null },
+  request: { clientId: number; reason: AlertReason; listingId: number | null },
   hours: WorkingHours,
   { now, waitForDetails }: { now: Date; waitForDetails: boolean },
 ) {
@@ -80,26 +82,29 @@ export async function requestAlert(
           request.listingId === null ? isNull(alerts.listingId) : eq(alerts.listingId, request.listingId),
         ),
       )
-    if (earlier) return describeDue(earlier.dueAt, now)
+    if (earlier) return describeContact(earlier.dueAt, hours, now)
     const opening = nextWorkingTime(hours, now)
-    const dueAt = opening > now || !waitForDetails ? opening : new Date(now.getTime() + DETAILS_WAIT_MS)
+    const afterWait = new Date(now.getTime() + DETAILS_WAIT_MS)
+    const canWait = waitForDetails && opening <= now && nextWorkingTime(hours, afterWait) <= afterWait
+    const dueAt = canWait ? afterWait : opening
     await tx.insert(alerts).values({ ...request, requestedAt: now, dueAt })
-    return describeDue(dueAt, now)
+    return describeContact(dueAt, hours, now)
   })
 }
 
+/** Counted from when the alert is due, as that can be days after the request. */
 const recentFor = (clientId: number, now: Date) =>
-  and(eq(alerts.clientId, clientId), gt(alerts.requestedAt, new Date(now.getTime() - DAY_MS)))
+  and(eq(alerts.clientId, clientId), gt(alerts.dueAt, new Date(now.getTime() - DAY_MS)))
 
 /** What the Agent was asked to do for this Client in the past 24 hours, and when they will, in words. */
-export async function recentAlerts(db: Database, clientId: number, now: Date) {
+export async function recentAlerts(db: Database, clientId: number, hours: WorkingHours, now: Date) {
   const recent = await db
     .select({ reason: alerts.reason, dueAt: alerts.dueAt, code: listings.code })
     .from(alerts)
     .leftJoin(listings, eq(listings.id, alerts.listingId))
     .where(recentFor(clientId, now))
     .orderBy(asc(alerts.id))
-  return recent.map(({ reason, dueAt, code }) => `${REASONS[reason]}${code ? ` (${code})` : ''}: will contact them ${describeDue(dueAt, now)}`)
+  return recent.map(({ reason, dueAt, code }) => `${REASONS[reason]}${code ? ` (${code})` : ''}: will contact them ${describeContact(dueAt, hours, now)}`)
 }
 
 /** Sends the past day's alerts again, now that the Client has shared their phone number. */
@@ -110,6 +115,8 @@ export async function resendAlerts(tx: Transaction, clientId: number, now: Date)
     .innerJoin(agencies, eq(agencies.id, clients.agencyId))
     .where(eq(clients.id, clientId))
   if (!agency?.workingHours) return
+  // Waits for an alert that is being sent right now, as it went without the number.
+  await tx.select({ id: alerts.id }).from(alerts).where(recentFor(clientId, now)).for('update')
   await tx
     .update(alerts)
     .set({ sentAt: null, dueAt: nextWorkingTime(agency.workingHours, now) })
@@ -127,7 +134,6 @@ export function startAlerts(db: Database, channel: Channel, now: () => Date) {
         .select({
           id: alerts.id,
           reason: alerts.reason,
-          dueAt: alerts.dueAt,
           client: clients,
           home: { code: listings.code, area: listings.area, city: listings.city },
           address: agencyChannels.address,
@@ -149,9 +155,9 @@ export function startAlerts(db: Database, channel: Channel, now: () => Date) {
       if (!due) return false
       const update = (values: Partial<typeof alerts.$inferInsert>) => tx.update(alerts).set(values).where(eq(alerts.id, due.id))
 
-      // Only if it is long overdue, such as after an outage. One that waited for details past closing time still goes.
+      // Overdue since before closing time, such as after an outage.
       const workingTime = nextWorkingTime(due.hours!, now())
-      if (workingTime > now() && now().getTime() - due.dueAt.getTime() > DETAILS_WAIT_MS) {
+      if (workingTime > now()) {
         await update({ dueAt: workingTime })
         return true
       }
@@ -166,7 +172,7 @@ export function startAlerts(db: Database, channel: Channel, now: () => Date) {
         .filter(Boolean)
         .join('\n')
       try {
-        // On WhatsApp this only works within 24 hours of the Agent's last message. Ticket 14 adds the template.
+        // shortcut: on WhatsApp this only works within 24 hours of the Agent's last message, until ticket 14 adds the template.
         await channel.send(due.address, { channelClientId: due.agentId!, phone: due.agentId }, text)
         await update({ sentAt: now() })
       } catch (error) {

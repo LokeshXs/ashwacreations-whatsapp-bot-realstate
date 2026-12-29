@@ -4,7 +4,7 @@ import { openDatabase } from './db.ts'
 
 const [name, agent, days, opensAt, closesAt] = process.argv.slice(2)
 if (!name || !agent || !days || !opensAt || !closesAt) {
-  console.error('Usage: npm run agent -- "<Agency name>" <@username or ID of the Agent> Mon,Tue,Wed,Thu,Fri,Sat 10:00 19:00')
+  console.error('Usage: npm run agent -- "<Agency name>" <Agent\'s Telegram @username or ID, or WhatsApp number in digits> Mon,Tue,Wed,Thu,Fri,Sat 10:00 19:00')
   process.exit(1)
 }
 const config = loadConfig(process.env)

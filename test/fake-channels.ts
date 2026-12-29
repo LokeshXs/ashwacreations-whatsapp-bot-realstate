@@ -19,6 +19,7 @@ export type FakeChannel = {
   failNextSend?: SendFailure
   /** The same, for messages to the Agent. */
   failNextAlert?: 'rejected'
+  beforeAlert?: (text: string) => Promise<void>
   beforeSend?: () => Promise<void>
   /** Deliver messages the way the real channel does, redelivering until they are confirmed. */
   deliver(...messages: unknown[]): Promise<void>
@@ -117,7 +118,8 @@ export function fakeTelegram(): FakeChannel {
       }
       if (method === 'sendMessage') {
         const toAgent = String(body.chat_id) === AGENT
-        if (!toAgent) await channel.beforeSend?.()
+        if (toAgent) await channel.beforeAlert?.(body.text)
+        else await channel.beforeSend?.()
         const failure = toAgent ? channel.failNextAlert : channel.failNextSend
         channel[toAgent ? 'failNextAlert' : 'failNextSend'] = undefined
         if (failure === 'rejected') return json({ ok: false, error_code: 429, description: 'Too Many Requests: retry after 1' }, 429)

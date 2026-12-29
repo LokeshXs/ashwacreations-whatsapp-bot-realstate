@@ -151,6 +151,7 @@ export async function startConversations(
       .where(eq(clients.id, clientId))
     if (!chat) return
     const { text, photoLinks, asksName } = await composeReply(chat, unanswered)
+    const button = await phoneButton(chat)
     const messageIds = unanswered.map((m) => m.id)
 
     // Recorded before sending, so that a retry can't send it twice.
@@ -173,7 +174,7 @@ export async function startConversations(
     let channelMessageId
     let unsure: unknown
     try {
-      channelMessageId = await channel.send(chat.address, chat.to, text, await phoneButton(chat.client))
+      channelMessageId = await channel.send(chat.address, chat.to, text, button)
     } catch (error) {
       // After any other error the reply may have arrived. A missing reply is better than a repeated one.
       if (error instanceof NotSentError) {
@@ -245,10 +246,10 @@ export async function startConversations(
     }))
     const areas = await findAreas(db, agency.id)
     const agent = agentId && agency.workingHours ? { hours: agency.workingHours, needsPhone: needsPhone(client) } : undefined
-    const agentKnows = await recentAlerts(db, client.id, now())
+    const agentKnows = agent ? await recentAlerts(db, client.id, agent.hours, now()) : []
     const stopTyping = keepTyping(client)
     const text = await ai({
-      instructions: instructionsFor(agency, areas, { isFirstReply, checkNeed: isReturning && client.need !== null, hasAgent: agent !== undefined, agentKnows }),
+      instructions: instructionsFor(agency, areas, { isFirstReply, checkNeed: isReturning && client.need !== null, agent: agent && { ...agent, knows: agentKnows } }),
       history,
       tools: toolsFor({ db, client, areas, now: now(), extras, agent }),
       aboutClient: describeClient(client),
@@ -259,9 +260,9 @@ export async function startConversations(
   const needsPhone = (client: Client) => channel.hasPhoneButton === true && client.phone === null
 
   /** Shown while the Agent waits for the phone number, and removed by the reply after it is shared. */
-  async function phoneButton(client: Client) {
-    if (!channel.hasPhoneButton) return
-    const requests = await recentAlerts(db, client.id, now())
+  async function phoneButton({ client, agency }: { client: Client; agency: Agency }) {
+    if (!channel.hasPhoneButton || !agency.workingHours) return
+    const requests = await recentAlerts(db, client.id, agency.workingHours, now())
     if (requests.length > 0) return client.phone === null ? 'show' : 'remove'
   }
 

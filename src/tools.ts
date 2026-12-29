@@ -56,12 +56,12 @@ export function toolsFor({ db, client, areas, now, extras, agent }: {
   let photosOf: string | undefined
 
   /** Also saves that the Client asked about it, even if it is no longer available. */
-  async function findAskedAbout(code: string): Promise<{ home?: Listing; problem?: string }> {
+  async function findAskedAbout(code: string): Promise<{ id?: number; home?: Listing; problem?: string }> {
     const found = await findListing(db, agencyId, parseCode(code))
     if (!found) return { problem: 'There is no home with this listing code' }
     await saveInterest(db, client.id, found.id, now)
-    if (found.hidden) return { problem: 'This home is no longer available' }
-    return { home: found.listing }
+    if (found.hidden) return { id: found.id, problem: 'This home is no longer available' }
+    return { id: found.id, home: found.listing }
   }
 
   /** Added to a tool's answer at a good moment to ask for the name, if the Client was never asked. */
@@ -170,11 +170,11 @@ export function toolsFor({ db, client, areas, now, extras, agent }: {
           code: z.string().nullable().describe('The listing code, if it is about one home. Otherwise null'),
         }),
         async ({ reason, code }) => {
-          const home = code === null ? undefined : await findListing(db, agencyId, parseCode(code))
-          if (code !== null && !home) return { problem: 'There is no home with this listing code' }
-          if (home) await saveInterest(db, client.id, home.id, now)
+          // A home that is no longer available is fine, as they may want to talk about it.
+          const { id: listingId = null, problem } = code === null ? {} : await findAskedAbout(code)
+          if (code !== null && listingId === null) return { problem }
           const missing = { ...(agent.needsPhone && { askPhone: ASK_PHONE }), ...askName() }
-          const when = await requestAlert(db, { clientId: client.id, reason, listingId: home?.id ?? null }, agent.hours, {
+          const when = await requestAlert(db, { clientId: client.id, reason, listingId }, agent.hours, {
             now,
             waitForDetails: Object.keys(missing).length > 0,
           })

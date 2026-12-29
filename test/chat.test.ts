@@ -17,6 +17,7 @@ const AI_REPLY = 'Which area do you prefer?'
 const REPLY_TIMES = { REPLY_AFTER_SECONDS: '1', REPLY_AT_MOST_AFTER_SECONDS: '2.5' }
 /** Monday 7:44 pm in India. */
 const NOW = new Date('2026-09-21T14:14:00Z')
+const WORKING_HOURS = parseWorkingHours('Mon,Tue,Wed,Thu,Fri,Sat', '10:00', '21:00')
 
 const flat = { offer: 'rent', homeType: 'flat', city: 'Pune', area: 'Baner', bedrooms: 2, price: 25000 } as const
 const links = (...names: (string | number)[]) => names.map((name) => `https://photos.example/${name}.jpg`)
@@ -116,7 +117,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await addAgency(db, 'Sunrise Homes', channel.name, channel.address)
     await setAgencyFacts(db, 'Another Agency', '+91 11 5555 0000', 'Office: Karol Bagh, Delhi')
     await setAgencyFacts(db, 'Sunrise Homes', '+91 20 5555 0100', 'Office: 12 Baner Road, Pune. Open 10 am to 7 pm, closed on Sundays.')
-    await setAgent(db, 'Sunrise Homes', channel.name, AGENT, parseWorkingHours('Mon,Tue,Wed,Thu,Fri,Sat', '10:00', '21:00'))
+    await setAgent(db, 'Sunrise Homes', channel.name, AGENT, WORKING_HOURS)
     for (const [name, homes] of [['Sunrise Homes', SUNRISE_HOMES], ['Another Agency', ANOTHER_AGENCY_HOMES]] as const) {
       const { id } = await findAgencyByName(db, name)
       for (const home of homes) {
@@ -755,6 +756,37 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await alertArrives(name)
   })
 
+  test('the same request does not alert twice over a closed day', async () => {
+    const name = newName()
+    time = new Date('2026-09-26T16:00:00Z') // Saturday 9:30 pm
+    const { client } = await chatUsing(['save_name', { name }], visit())
+    time = new Date('2026-09-27T17:00:00Z') // Sunday 10:30 pm
+    await continueChat(client, 2, visit())
+    expect(askedAbout(client).at(-1)!.instructions).toContain('already has')
+    time = new Date('2026-09-28T04:31:00Z')
+    await alertArrives(name)
+    await sleep(2000)
+    expect(alertsAbout(name)).toHaveLength(1)
+  })
+
+  test('a Client who asks again at night is not told that the Agent will call shortly', async () => {
+    const name = newName()
+    const { client } = await chatUsing(['save_name', { name }], visit())
+    minutesLater(4)
+    await alertArrives(name)
+    time = new Date('2026-09-21T17:30:00Z') // 11 pm
+    const [again] = await continueChat(client, 2, visit())
+    expect(again.tellThem).toContain('tomorrow (Tuesday, 22 September), some time after 10:00 am')
+    expect(askedAbout(client).at(-1)!.instructions).toContain('will contact them tomorrow')
+  })
+
+  test('an alert does not wait for details past closing time', async () => {
+    const name = newName()
+    time = new Date('2026-09-21T15:28:30Z') // 8:58:30 pm
+    await chatUsing(['save_name', { name }], visit())
+    await alertArrives(name)
+  })
+
   test('an alert that fails is sent again', async () => {
     const name = newName()
     await chatUsing(['save_name', { name }], visit())
@@ -933,6 +965,28 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
       expect(alertsAbout(name)).toHaveLength(2)
     })
 
+    test('a phone number shared while the alert is being sent reaches the Agent', async () => {
+      const name = newName()
+      const { client } = await chatUsing(['save_name', { name }], visit())
+      let finish!: () => void
+      const held = new Promise<void>((resolve) => (finish = resolve))
+      let isSending = false
+      channel.beforeAlert = async (text) => {
+        if (!text.includes(name)) return
+        isSending = true
+        await held
+      }
+      minutesLater(4)
+      await vi.waitFor(() => expect(isSending).toBe(true), { timeout: 5000 })
+      const shared = channel.deliver(channel.contactMessage!(client, 2, '919800011111'))
+      await sleep(700)
+      finish()
+      await shared
+      channel.beforeAlert = undefined
+      await alertArrives(name, 2)
+      expect(alertsAbout(name)[1]).toContain('+919800011111')
+    })
+
     test('the Agent can be set by username after messaging the Bot', async () => {
       const db = await openDatabase(databaseUrl)
       const agent = newClient()
@@ -947,7 +1001,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
         const { rows } = await saved.query('select agent_id from agency_channels where address = $1', [channel.address])
         expect(rows).toEqual([{ agent_id: agent }])
       } finally {
-        await setAgent(db, 'Sunrise Homes', channel.name, AGENT, parseWorkingHours('Mon,Tue,Wed,Thu,Fri,Sat', '10:00', '21:00'))
+        await setAgent(db, 'Sunrise Homes', channel.name, AGENT, WORKING_HOURS)
         await db.$client.end()
       }
     })

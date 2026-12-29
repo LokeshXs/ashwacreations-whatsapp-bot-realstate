@@ -21,7 +21,8 @@ Spec: `.scratch/whatsapp-bot/spec.md`
 ## Comments
 
 - A visit, a price negotiation and loan advice are separate reasons, so asking for a visit and later for a loan alerts twice.
-- If the phone number or name is missing, the alert waits up to 3 minutes for it. A number shared after the alert sends the past day's alerts again, with the number.
+- If the phone number or name is missing, the alert waits up to 3 minutes for it, but not past closing time. A number shared after the alert sends the past day's alerts again, with the number.
+- The 24 hours are counted from when the alert is due, so a closed day doesn't cause a repeat.
 - A failed alert is tried again every minute within working hours, even if it may have arrived: a repeated alert is better than a missing one.
 - An Agency without an Agent set (`npm run agent`) gives out its office number, as before.
 - If a Client shares no number and has no username, the Agent is told so but can't reach them.
