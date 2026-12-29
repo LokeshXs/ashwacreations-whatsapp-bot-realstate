@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { PHOTO_TIMEOUT_MS, postJson, type Channel, type IncomingMessage } from './channel.ts'
+import { PHOTO_TIMEOUT_MS, postJson, type Channel, type IncomingMessage, type PhoneButton } from './channel.ts'
 import { logError } from './log.ts'
 
 const POLL_SECONDS = 50
@@ -53,8 +53,14 @@ export function telegram({ botToken }: { botToken: string }, fetch: typeof globa
       await polling
     },
 
-    async send(from, to, text) {
-      const sent = await call('sendMessage', { chat_id: to.channelClientId, text: text.slice(0, MAX_TEXT_LENGTH) })
+    hasPhoneButton: true,
+
+    async send(from, to, text, phoneButton) {
+      const sent = await call('sendMessage', {
+        chat_id: to.channelClientId,
+        text: text.slice(0, MAX_TEXT_LENGTH),
+        ...(phoneButton && { reply_markup: REPLY_MARKUP[phoneButton] }),
+      })
       return channelMessageId(from, sent.message_id)
     },
 
@@ -68,18 +74,27 @@ export function telegram({ botToken }: { botToken: string }, fetch: typeof globa
   }
 }
 
+const REPLY_MARKUP: Record<PhoneButton, object> = {
+  // There is no way to tell the Client's language here, so it is in English and Hinglish.
+  show: { keyboard: [[{ text: 'Share my phone number / Apna number bhejein', request_contact: true }]], resize_keyboard: true },
+  remove: { remove_keyboard: true },
+}
+
 /** Telegram numbers messages within a chat, so another bot could reuse the number for the same Client. */
 const channelMessageId = (address: string, id: number) => `${address}:${id}`
 
 function parseUpdate({ message }: any, address: string): IncomingMessage | undefined {
   if (message?.chat.type !== 'private') return
   if (message.text === undefined && !OTHER_CONTENT.some((kind) => kind in message)) return
+  // A Client can also send someone else's contact, or one they typed in.
+  const phone = message.contact?.user_id === message.from.id ? message.contact.phone_number.replace(/\D/g, '') : null
   return {
     address,
     channelClientId: String(message.chat.id),
-    phone: null,
+    phone: phone || null,
+    username: message.from.username ?? null,
     channelMessageId: channelMessageId(address, message.message_id),
-    text: message.text ?? null,
+    text: message.text ?? (phone ? '(shared their phone number)' : null),
     at: new Date(message.date * 1000),
   }
 }

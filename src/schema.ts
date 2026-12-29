@@ -1,9 +1,11 @@
 import { bigint, boolean, integer, jsonb, pgEnum, pgTable, primaryKey, real, text, timestamp, unique } from 'drizzle-orm/pg-core'
+import type { WorkingHours } from './alerts.ts'
 import type { SavedNeed } from './leads.ts'
 
 export const channel = pgEnum('channel', ['telegram', 'whatsapp'])
 export const direction = pgEnum('direction', ['in', 'out'])
 export const offer = pgEnum('offer', ['sale', 'rent'])
+export const alertReason = pgEnum('alert_reason', ['person', 'visit', 'price', 'loan', 'no_answer', 'complaint'])
 export const homeType = pgEnum('home_type', ['flat', 'house', 'villa'])
 
 export const agencies = pgTable('agencies', {
@@ -12,6 +14,8 @@ export const agencies = pgTable('agencies', {
   officePhone: text('office_phone'),
   /** What the Bot may tell Clients about the Agency, such as its address and opening hours. */
   facts: text(),
+  /** When the Agent gets alerts, in India time. Null until an Agent is set. */
+  workingHours: jsonb('working_hours').$type<WorkingHours>(),
 })
 
 /** The Telegram bot or WhatsApp number an Agency receives messages on. */
@@ -21,6 +25,8 @@ export const agencyChannels = pgTable(
     channel: channel().notNull(),
     address: text().notNull(),
     agencyId: integer('agency_id').notNull().references(() => agencies.id),
+    /** The Telegram ID or WhatsApp number of the Agent who gets the alerts. */
+    agentId: text('agent_id'),
   },
   (t) => [primaryKey({ columns: [t.channel, t.address] }), unique().on(t.agencyId, t.channel)],
 )
@@ -33,6 +39,8 @@ export const clients = pgTable(
     channel: channel().notNull(),
     channelClientId: text('channel_client_id').notNull(),
     phone: text(),
+    /** On Telegram, if they have one. */
+    username: text(),
     /** As the Client gave it, cut if very long. */
     name: text(),
     /** When the Bot asked for the name, which it does only once. */
@@ -103,3 +111,14 @@ export const clientListings = pgTable(
   },
   (t) => [primaryKey({ columns: [t.clientId, t.listingId] })],
 )
+
+/** A Client's request for a person, sent to the Agency's Agent. */
+export const alerts = pgTable('alerts', {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  clientId: integer('client_id').notNull().references(() => clients.id),
+  reason: alertReason().notNull(),
+  listingId: integer('listing_id').references(() => listings.id),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull(),
+  dueAt: timestamp('due_at', { withTimezone: true }).notNull(),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+})

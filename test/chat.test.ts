@@ -2,19 +2,20 @@ import { createServer, type AddressInfo } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
-import { addAgency, findAgencyByName, setAgencyFacts } from '../src/agencies.ts'
+import { addAgency, findAgencyByName, parseWorkingHours, setAgencyFacts, setAgent } from '../src/agencies.ts'
 import type { AiRequest } from '../src/ai.ts'
 import { startApp, type App } from '../src/app.ts'
 import { loadConfig } from '../src/config.ts'
 import { ASK_TO_TYPE } from '../src/conversations.ts'
 import { openDatabase, transaction } from '../src/db.ts'
 import { checkListing, saveListing, type ListingInput } from '../src/listings.ts'
-import { fakeTelegram, fakeWhatsApp, type FakeChannel } from './fake-channels.ts'
+import { AGENT, fakeTelegram, fakeWhatsApp, type FakeChannel } from './fake-channels.ts'
 
 const ADMIN_URL = 'postgres://bot:bot@127.0.0.1:5433/bot'
 const AI_REPLY = 'Which area do you prefer?'
 /** Shorter than the real ones, to keep the tests quick. */
 const REPLY_TIMES = { REPLY_AFTER_SECONDS: '1', REPLY_AT_MOST_AFTER_SECONDS: '2.5' }
+/** Monday 7:44 pm in India. */
 const NOW = new Date('2026-09-21T14:14:00Z')
 
 const flat = { offer: 'rent', homeType: 'flat', city: 'Pune', area: 'Baner', bedrooms: 2, price: 25000 } as const
@@ -115,6 +116,7 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     await addAgency(db, 'Sunrise Homes', channel.name, channel.address)
     await setAgencyFacts(db, 'Another Agency', '+91 11 5555 0000', 'Office: Karol Bagh, Delhi')
     await setAgencyFacts(db, 'Sunrise Homes', '+91 20 5555 0100', 'Office: 12 Baner Road, Pune. Open 10 am to 7 pm, closed on Sundays.')
+    await setAgent(db, 'Sunrise Homes', channel.name, AGENT, parseWorkingHours('Mon,Tue,Wed,Thu,Fri,Sat', '10:00', '21:00'))
     for (const [name, homes] of [['Sunrise Homes', SUNRISE_HOMES], ['Another Agency', ANOTHER_AGENCY_HOMES]] as const) {
       const { id } = await findAgencyByName(db, name)
       for (const home of homes) {
@@ -688,6 +690,96 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(askedAbout(client)[1]!.instructions).not.toContain('They are back after a while')
   })
 
+  const visit = (code: string | null = null): [string, object] => ['request_agent', { reason: 'visit', code }]
+  /** The alerts about a Client, who is recognised by the name that these tests give them. */
+  const alertsAbout = (name: string) => channel.sent.filter((s) => s.to === AGENT && s.text.includes(name)).map((s) => s.text)
+  const alertArrives = (name: string, count = 1) =>
+    vi.waitFor(() => expect(alertsAbout(name)).toHaveLength(count), { timeout: 8000 })
+  const minutesLater = (minutes: number) => (time = new Date(time.getTime() + minutes * 60_000))
+  const newName = () => `Asha ${newClient()}`
+
+  test('an alert has the name, need, reason, home and how to reach the Client', async () => {
+    const name = newName()
+    const { client, results } = await chatUsing(['save_name', { name }], ['search_homes', need], visit('r 1'))
+    expect(results[2].tellThem).toMatch(/shortly.*own (phone )?number/)
+    minutesLater(4)
+    await alertArrives(name)
+
+    const [alert] = alertsAbout(name)
+    expect(alert).toContain('visit')
+    expect(alert).toContain('R-1')
+    expect(alert).toContain('to rent, 2 BHK, in Baner, Pune')
+    expect(alert).toContain(channel.name === 'whatsapp' ? `+${client}` : `@User_${client}`)
+    expect((await savedAbout(client))[0].askedAbout).toEqual(['R-1'])
+  })
+
+  test('a new Lead alone does not alert the Agent', async () => {
+    const name = newName()
+    await chatUsing(['save_name', { name }], ['search_homes', need], ['get_home', { code: 'R-1' }])
+    minutesLater(4)
+    await sleep(2500)
+    expect(alertsAbout(name)).toEqual([])
+  })
+
+  test('the same request does not alert twice within 24 hours, but another one does', async () => {
+    const name = newName()
+    const { client } = await chatUsing(['save_name', { name }], visit('R-1'), visit('R-1'))
+    minutesLater(4)
+    await alertArrives(name)
+    const again = await continueChat(client, 2, visit('R-1'))
+    expect(again[0].tellThem).toContain('shortly')
+    await continueChat(client, 3, visit('R-3'), ['request_agent', { reason: 'loan', code: null }])
+    minutesLater(4)
+    await alertArrives(name, 3)
+
+    time = new Date(NOW.getTime() + 25 * 3600_000)
+    await continueChat(client, 4, visit('R-1'))
+    minutesLater(4)
+    await alertArrives(name, 4)
+  })
+
+  test.each([
+    ['before opening', '2026-09-22T03:00:00Z', 'today (Tuesday, 22 September), some time after 10:00 am', '2026-09-22T04:30:00Z'],
+    ['on Saturday night, before a closed day', '2026-09-26T16:00:00Z', 'on Monday, 28 September, some time after 10:00 am', '2026-09-28T04:30:00Z'],
+    ['after closing', '2026-09-22T15:30:00Z', 'tomorrow (Wednesday, 23 September), some time after 10:00 am', '2026-09-23T04:30:00Z'],
+  ])('an alert %s waits until the office opens, and the Client is told when', async (_when, asked, told, opens) => {
+    const name = newName()
+    time = new Date(asked)
+    const { client, results } = await chatUsing(['save_name', { name }], visit())
+    expect(results[1].tellThem).toContain(told)
+    time = new Date(new Date(opens).getTime() - 60_000)
+    await sleep(2500)
+    expect(alertsAbout(name)).toEqual([])
+    await continueChat(client, 2)
+    time = new Date(opens)
+    await alertArrives(name)
+  })
+
+  test('an alert that fails is sent again', async () => {
+    const name = newName()
+    await chatUsing(['save_name', { name }], visit())
+    channel.failNextAlert = 'rejected'
+    minutesLater(4)
+    await vi.waitFor(() => expect(channel.failNextAlert).toBeUndefined(), { timeout: 5000 })
+    expect(alertsAbout(name)).toEqual([])
+    minutesLater(2)
+    await alertArrives(name)
+  })
+
+  test('after an alert the Bot goes on helping, and the AI knows that the Agent was told', async () => {
+    const { client } = await chatUsing(visit('R-1'))
+    const [found] = await continueChat(client, 2, ['search_homes', need])
+    expect(found.matching).toBeGreaterThan(0)
+    const [before, after] = askedAbout(client).map((r) => r.instructions)
+    expect(before).not.toContain('already has')
+    expect(after).toMatch(/already has.*visit.*R-1/s)
+  })
+
+  test('an alert about a home that does not exist is refused', async () => {
+    const [result] = await lookUp(visit('R-999'))
+    expect(result.problem).toContain('no home')
+  })
+
   test('a retried reply covers all the messages', async () => {
     const client = newClient()
     failNextAiCall = true
@@ -785,7 +877,81 @@ describe.each<FakeChannel>([fakeTelegram(), whatsapp])('chat on $name', (channel
     expect(repliesTo(client)).toEqual([AI_REPLY])
   })
 
+  if (channel.name === 'whatsapp') {
+    test('an Agency without an Agent gives its office number instead', async () => {
+      const client = newClient()
+      await whatsapp.post(whatsapp.body({ messages: [whatsapp.textMessage(client, 1, `Hello ${client}`)] }, 'another-address'))
+      await jobsDone()
+      const [request] = askedAbout(client)
+      expect(request!.tools).not.toHaveProperty('request_agent')
+      expect(request!.instructions).toContain('You cannot connect an agent')
+    })
+  }
+
   if (channel.name === 'telegram') {
+    const sentTo = (client: string) => channel.sent.filter((s) => s.to === client)
+
+    test('a Client who needs an Agent is asked for their phone number with a button', async () => {
+      const name = newName()
+      const { client, results } = await chatUsing(['save_name', { name }], visit())
+      expect(results[1].askPhone).toContain('button')
+      expect(sentTo(client).at(-1)!.markup.keyboard[0][0]).toMatchObject({ request_contact: true })
+
+      await channel.deliver(channel.contactMessage!(client, 2, '+91 98000 12345'))
+      await jobsDone()
+      expect(sentTo(client).at(-1)!.markup).toEqual({ remove_keyboard: true })
+      expect(sentTo(client)).toHaveLength(2)
+      expect(sentTo(client).at(-1)!.text).toBe(AI_REPLY)
+      minutesLater(4)
+      await alertArrives(name)
+      expect(alertsAbout(name)[0]).toContain('+919800012345')
+      expect((await continueChat(client, 3, visit('R-1')))[0]).not.toHaveProperty('askPhone')
+    })
+
+    test("someone else's phone number is not accepted", async () => {
+      const name = newName()
+      const { client } = await chatUsing(['save_name', { name }], visit())
+      await channel.deliver(channel.contactMessage!(client, 2, '919800054321', newClient()))
+      await jobsDone()
+      minutesLater(4)
+      await alertArrives(name)
+      expect(alertsAbout(name)[0]).not.toContain('919800054321')
+      expect((await messagesOf(client))[0].phone).toBeNull()
+    })
+
+    test('a phone number shared after the alert is sent to the Agent too, once', async () => {
+      const name = newName()
+      const { client } = await chatUsing(['save_name', { name }], visit())
+      minutesLater(4)
+      await alertArrives(name)
+      await channel.deliver(channel.contactMessage!(client, 2, '919800067890'))
+      await alertArrives(name, 2)
+      expect(alertsAbout(name)[1]).toContain('+919800067890')
+      await channel.deliver(channel.contactMessage!(client, 3, '919800067890'))
+      await jobsDone()
+      await sleep(2000)
+      expect(alertsAbout(name)).toHaveLength(2)
+    })
+
+    test('the Agent can be set by username after messaging the Bot', async () => {
+      const db = await openDatabase(databaseUrl)
+      const agent = newClient()
+      const hours = parseWorkingHours('Mon', '10:00', '21:00')
+      const set = (who: string) => setAgent(db, 'Sunrise Homes', 'telegram', who, hours)
+      try {
+        await expect(set(`@User_${agent}`)).rejects.toThrow('press Start')
+        await expect(set('Ravi')).rejects.toThrow('@username')
+        await channel.deliver(channel.textMessage(agent, 1, '/start'))
+        await jobsDone()
+        await set(`@user_${agent}`)
+        const { rows } = await saved.query('select agent_id from agency_channels where address = $1', [channel.address])
+        expect(rows).toEqual([{ agent_id: agent }])
+      } finally {
+        await setAgent(db, 'Sunrise Homes', channel.name, AGENT, parseWorkingHours('Mon,Tue,Wed,Thu,Fri,Sat', '10:00', '21:00'))
+        await db.$client.end()
+      }
+    })
+
     test('the Client sees that the Bot is typing again before each photo', async () => {
       const { client } = await chatUsing(['send_photos', { code: 'R-3' }])
       expect(channel.typing!.filter((c) => c === client)).toHaveLength(1 + 3)
@@ -903,6 +1069,13 @@ describe('settings', () => {
     expect(loadConfig(changed).replyTimes).toEqual({ afterSeconds: 0, atMostAfterSeconds: 7.5 })
     expect(() => loadConfig({ ...TELEGRAM, REPLY_AFTER_SECONDS: '5s' })).toThrow('REPLY_AFTER_SECONDS')
     expect(() => loadConfig({ ...TELEGRAM, REPLY_AT_MOST_AFTER_SECONDS: '-1' })).toThrow('REPLY_AT_MOST_AFTER_SECONDS')
+  })
+
+  test('working hours are checked', () => {
+    expect(parseWorkingHours('Mon, sat', '09:30', '19:00')).toEqual({ days: [1, 6], opensAt: '09:30', closesAt: '19:00' })
+    expect(() => parseWorkingHours('Mon-Sat', '10:00', '19:00')).toThrow('Mon,Tue')
+    expect(() => parseWorkingHours('Mon', '10', '19:00')).toThrow('09:30')
+    expect(() => parseWorkingHours('Mon', '19:00', '10:00')).toThrow('before')
   })
 
   test('the AI provider and model can be changed, and default to GPT-6 Luna', () => {

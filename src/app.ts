@@ -1,4 +1,5 @@
 import { PgBoss } from 'pg-boss'
+import { startAlerts } from './alerts.ts'
 import { createAi } from './ai.ts'
 import type { Channel } from './channel.ts'
 import type { Config } from './config.ts'
@@ -24,10 +25,12 @@ export async function startApp(
   boss.on('error', (error) => logError('Background jobs:', error))
   await boss.start()
   await channel.start(await startConversations(db, boss, channel, ai, config.replyTimes, now))
+  const stopAlerts = startAlerts(db, channel, now)
 
   return {
     async stop() {
       await channel.stop()
+      await stopAlerts()
       await boss.stop()
       await db.$client.end()
     },

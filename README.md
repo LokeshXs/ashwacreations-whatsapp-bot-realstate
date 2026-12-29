@@ -29,6 +29,17 @@ Needs Node.js 22.18 or newer, and Docker.
 
 6. Run `npm start`, then message your bot on Telegram.
 
+7. Choose the Agent who gets the alerts when a Client needs a person. A Telegram bot can't message someone first, so the
+   Agent must open the bot in Telegram, press Start and wait for its reply. Then set their username, and the days and
+   hours when they want alerts, in India time:
+
+   ```sh
+   npm run agent -- "Sunrise Homes" @asha_rao Mon,Tue,Wed,Thu,Fri,Sat 10:00 19:00
+   ```
+
+   For an Agent without a username, give their numeric Telegram ID instead. Without an Agent, the Bot gives Clients the
+   office contact number.
+
 Database changes are applied on start.
 
 For WhatsApp, set `CHANNEL=whatsapp` and its keys, and connect the Agency with the phone number ID from the Meta app

@@ -4,6 +4,8 @@ export type IncomingMessage = {
   /** The channel's own ID for the Client. */
   channelClientId: string
   phone: string | null
+  /** Their public name on Telegram, if they have one. */
+  username?: string | null
   channelMessageId: string
   /** Null when the Client sent something other than text. */
   text: string | null
@@ -15,12 +17,16 @@ export type Receive = (message: IncomingMessage) => Promise<void>
 
 export type Recipient = { channelClientId: string; phone: string | null }
 
+/** On a channel that doesn't give us the Client's phone number: a button to share it, shown until it is removed. */
+export type PhoneButton = 'show' | 'remove'
+
 export type Channel = {
   name: 'telegram' | 'whatsapp'
   start(receive: Receive): Promise<void>
   stop(): Promise<void>
   /** Returns the channel's ID for the sent message. Throws NotSentError only if it certainly wasn't sent. */
-  send(from: string, to: Recipient, text: string): Promise<string>
+  send(from: string, to: Recipient, text: string, phoneButton?: PhoneButton): Promise<string>
+  hasPhoneButton?: true
   /** The channel fetches the photo from the link itself. Throws like `send`. */
   sendPhoto(from: string, to: Recipient, link: string): Promise<void>
   /** Shows the Client that the Bot is typing, for about 5 seconds or until a message is sent. */

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 
-export type Sent = { to: string; text: string }
+export type Sent = { to: string; text: string; /** Telegram only. */ markup?: any }
 /** 'rejected': the channel refuses it. 'lost': it is sent, but the connection drops before the answer.
  * 'gateway': it is sent, but a gateway answers with an error. */
 export type SendFailure = 'rejected' | 'lost' | 'gateway'
@@ -17,11 +17,15 @@ export type FakeChannel = {
   /** The Clients who were shown that the Bot is typing, once for each time. Telegram only. */
   typing?: string[]
   failNextSend?: SendFailure
+  /** The same, for messages to the Agent. */
+  failNextAlert?: 'rejected'
   beforeSend?: () => Promise<void>
   /** Deliver messages the way the real channel does, redelivering until they are confirmed. */
   deliver(...messages: unknown[]): Promise<void>
   textMessage(client: string, id: number, text: string): unknown
   photoMessage(client: string, id: number): unknown
+  /** A phone number shared by the Client, their own unless another owner is given. Telegram only. */
+  contactMessage?(client: string, id: number, phone: string, owner?: string): unknown
   /** Events that aren't Client messages. */
   otherEvents(client: string): unknown[]
 }
@@ -44,12 +48,14 @@ const neverAnswers = (signal?: AbortSignal | null) =>
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 
+export const AGENT = '919700000001'
+
 /** Bot API: https://core.telegram.org/bots/api */
 export function fakeTelegram(): FakeChannel {
   let updateId = 500
   let queue: { update_id: number }[] = []
   const chat = (client: string) => ({ id: Number(client), type: 'private', first_name: 'Asha' })
-  const from = (client: string) => ({ id: Number(client), is_bot: false, first_name: 'Asha', language_code: 'en' })
+  const from = (client: string) => ({ id: Number(client), is_bot: false, first_name: 'Asha', username: `User_${client}`, language_code: 'en' })
   const message = (client: string, id: number, content: object) => ({
     message: { message_id: id, from: from(client), chat: chat(client), date: AT, ...content },
   })
@@ -69,6 +75,8 @@ export function fakeTelegram(): FakeChannel {
     textMessage: (client, id, text) => message(client, id, { text }),
     photoMessage: (client, id) =>
       message(client, id, { photo: [{ file_id: 'f', file_unique_id: 'u', width: 90, height: 90 }] }),
+    contactMessage: (client, id, phone, owner = client) =>
+      message(client, id, { contact: { phone_number: phone, first_name: 'Asha', user_id: Number(owner) } }),
     otherEvents: (client) => [
       { edited_message: { ...message(client, 900, { text: 'edited' }).message, edit_date: AT } },
       { my_chat_member: { chat: chat(client), from: from(client), date: AT } },
@@ -108,11 +116,12 @@ export function fakeTelegram(): FakeChannel {
         return json({ ok: true, result: { message_id: 200_000 + channel.photos.length, date: AT, chat: { id: body.chat_id, type: 'private' } } })
       }
       if (method === 'sendMessage') {
-        await channel.beforeSend?.()
-        const failure = channel.failNextSend
-        channel.failNextSend = undefined
+        const toAgent = String(body.chat_id) === AGENT
+        if (!toAgent) await channel.beforeSend?.()
+        const failure = toAgent ? channel.failNextAlert : channel.failNextSend
+        channel[toAgent ? 'failNextAlert' : 'failNextSend'] = undefined
         if (failure === 'rejected') return json({ ok: false, error_code: 429, description: 'Too Many Requests: retry after 1' }, 429)
-        channel.sent.push({ to: String(body.chat_id), text: body.text })
+        channel.sent.push({ to: String(body.chat_id), text: body.text, markup: body.reply_markup })
         if (failure === 'gateway') return new Response('Bad Gateway', { status: 502 })
       if (failure === 'lost') throw new TypeError('fetch failed', { cause: new Error('other side closed') })
         return json({ ok: true, result: { message_id: 100_000 + channel.sent.length, date: AT, chat: { id: body.chat_id, type: 'private' }, text: body.text } })
@@ -158,6 +167,7 @@ export function fakeWhatsApp(port: number) {
     sent: [] as Sent[],
     photos: [] as FakeChannel['photos'],
     failNextSend: undefined as SendFailure | undefined,
+    failNextAlert: undefined as 'rejected' | undefined,
     beforeSend: undefined as (() => Promise<void>) | undefined,
     async deliver(...items: unknown[]) {
       const isMessage = (item: any) => 'type' in item
@@ -187,9 +197,9 @@ export function fakeWhatsApp(port: number) {
         if (request.image.link.includes('gateway')) return new Response('Bad Gateway', { status: 502 })
         return json({ messaging_product: 'whatsapp', contacts: [{ input: to, wa_id: to }], messages: [{ id: `wamid.photo.${channel.photos.length}` }] })
       }
-      await channel.beforeSend?.()
-      const failure = channel.failNextSend
-      channel.failNextSend = undefined
+      if (to !== AGENT) await channel.beforeSend?.()
+      const failure = to === AGENT ? channel.failNextAlert : channel.failNextSend
+      channel[to === AGENT ? 'failNextAlert' : 'failNextSend'] = undefined
       if (failure === 'rejected') return json({ error: { message: 'Rate limit hit', code: 130429 } }, 429)
       channel.sent.push({ to, text: request.text.body })
       if (failure === 'gateway') return new Response('Bad Gateway', { status: 502 })

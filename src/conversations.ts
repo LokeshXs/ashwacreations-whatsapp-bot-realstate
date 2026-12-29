@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { fromDrizzle, type PgBoss } from 'pg-boss'
 import { findAgencyId, type Agency } from './agencies.ts'
+import { recentAlerts, resendAlerts } from './alerts.ts'
 import type { Ai } from './ai.ts'
 import { isConnectionLost, NotSentError, type Channel, type IncomingMessage, type Recipient } from './channel.ts'
 import type { ReplyTimes } from './config.ts'
@@ -65,14 +66,21 @@ export async function startConversations(
         console.warn(`Ignored a message to ${channel.name} ${message.address}, which belongs to no Agency`)
         return
       }
+      const known = and(
+        eq(clients.agencyId, agencyId),
+        eq(clients.channel, channel.name),
+        eq(clients.channelClientId, message.channelClientId),
+      )
+      const [before] = await tx.select({ phone: clients.phone }).from(clients).where(known)
       const [client] = await tx
         .insert(clients)
-        .values({ agencyId, channel: channel.name, channelClientId: message.channelClientId, phone: message.phone })
+        .values({ agencyId, channel: channel.name, channelClientId: message.channelClientId, phone: message.phone, username: message.username })
         .onConflictDoUpdate({
           target: [clients.agencyId, clients.channel, clients.channelClientId],
-          set: { phone: sql`coalesce(excluded.phone, ${clients.phone})` },
+          set: { phone: sql`coalesce(excluded.phone, ${clients.phone})`, username: message.username },
         })
         .returning({ id: clients.id })
+      if (message.phone && before && !before.phone) await resendAlerts(tx, client!.id, now())
       const [saved] = await tx
         .insert(messages)
         .values({
@@ -133,6 +141,7 @@ export async function startConversations(
       .select({
         to: { channelClientId: clients.channelClientId, phone: clients.phone },
         address: agencyChannels.address,
+        agentId: agencyChannels.agentId,
         agency: agencies,
         client: clients,
       })
@@ -164,7 +173,7 @@ export async function startConversations(
     let channelMessageId
     let unsure: unknown
     try {
-      channelMessageId = await channel.send(chat.address, chat.to, text)
+      channelMessageId = await channel.send(chat.address, chat.to, text, await phoneButton(chat.client))
     } catch (error) {
       // After any other error the reply may have arrived. A missing reply is better than a repeated one.
       if (error instanceof NotSentError) {
@@ -211,7 +220,7 @@ export async function startConversations(
   }
 
   async function composeReply(
-    { agency, client }: { agency: Agency; client: Client },
+    { agency, client, agentId }: { agency: Agency; client: Client; agentId: string | null },
     unanswered: SavedMessage[],
   ): Promise<Extras & { text: string }> {
     const extras: Extras = { photoLinks: [], asksName: false }
@@ -235,14 +244,25 @@ export async function startConversations(
       text: text ?? '(sent something other than text)',
     }))
     const areas = await findAreas(db, agency.id)
+    const agent = agentId && agency.workingHours ? { hours: agency.workingHours, needsPhone: needsPhone(client) } : undefined
+    const agentKnows = await recentAlerts(db, client.id, now())
     const stopTyping = keepTyping(client)
     const text = await ai({
-      instructions: instructionsFor(agency, areas, { isFirstReply, checkNeed: isReturning && client.need !== null }),
+      instructions: instructionsFor(agency, areas, { isFirstReply, checkNeed: isReturning && client.need !== null, hasAgent: agent !== undefined, agentKnows }),
       history,
-      tools: toolsFor(db, client, areas, now(), extras),
+      tools: toolsFor({ db, client, areas, now: now(), extras, agent }),
       aboutClient: describeClient(client),
     }).finally(stopTyping)
     return { text: unanswered.some((m) => m.text === null) ? `${text}\n\n${ASK_TO_TYPE}` : text, ...extras }
+  }
+
+  const needsPhone = (client: Client) => channel.hasPhoneButton === true && client.phone === null
+
+  /** Shown while the Agent waits for the phone number, and removed by the reply after it is shared. */
+  async function phoneButton(client: Client) {
+    if (!channel.hasPhoneButton) return
+    const requests = await recentAlerts(db, client.id, now())
+    if (requests.length > 0) return client.phone === null ? 'show' : 'remove'
   }
 
   /** Shows that the Bot is typing until the returned function is called. A failure must not stop the reply. */

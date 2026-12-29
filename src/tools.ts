@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { requestAlert, type WorkingHours } from './alerts.ts'
 import type { AiTool } from './ai.ts'
 import type { Database } from './db.ts'
 import { saveInterest, saveName, saveNeed, type Client } from './leads.ts'
@@ -15,7 +16,7 @@ import {
   searchListings,
   type Listing,
 } from './listings.ts'
-import { offer } from './schema.ts'
+import { alertReason, offer } from './schema.ts'
 
 const HOMES_AT_A_TIME = 3
 const MAX_PHOTOS = 5
@@ -34,11 +35,22 @@ const BUDGET_TOO_LOW = { problem: 'The budget must be the full amount in rupees'
 /** Text from the Client, without what Postgres can't store (NUL and half an emoji). It's cut, as it goes into every AI call. */
 const clean = (text: string) => parseText(text.replaceAll('\0', '')).slice(0, 100).toWellFormed()
 
+const ASK_PHONE =
+  'We do not have their phone number. A button to share it appears below your reply: ask them to tap it, so that the agent can call. Do not ask them to type it.'
+
 /** What goes along with the AI's reply once it is sent. The tools send nothing, as the reply may still be retried. */
 export type Extras = { photoLinks: string[]; asksName: boolean }
 
 /** What the AI can do while answering this Client. The Client and their Agency are never something the AI chooses. */
-export function toolsFor(db: Database, client: Client, areas: string[], now: Date, extras: Extras): Record<string, AiTool> {
+export function toolsFor({ db, client, areas, now, extras, agent }: {
+  db: Database
+  client: Client
+  areas: string[]
+  now: Date
+  extras: Extras
+  /** Undefined if the Agency has no Agent to alert. */
+  agent?: { hours: WorkingHours; needsPhone: boolean }
+}): Record<string, AiTool> {
   const { agencyId } = client
   let nameKnown = client.name !== null
   let photosOf: string | undefined
@@ -146,6 +158,30 @@ export function toolsFor(db: Database, client: Client, areas: string[], now: Dat
         return { saved: true }
       },
     ),
+    ...(agent && {
+      request_agent: aiTool(
+        "Asks one of the agency's agents, a person, to contact the client.",
+        z.object({
+          reason: z
+            .enum(alertReason.enumValues)
+            .describe(
+              'person: they ask for a person or a call. visit: they want to see a home in person. price: they want to negotiate. loan: they want loan advice. no_answer: you could not answer or had no suitable home, and they accepted your offer of an agent. complaint: they are upset or complaining',
+            ),
+          code: z.string().nullable().describe('The listing code, if it is about one home. Otherwise null'),
+        }),
+        async ({ reason, code }) => {
+          const home = code === null ? undefined : await findListing(db, agencyId, parseCode(code))
+          if (code !== null && !home) return { problem: 'There is no home with this listing code' }
+          if (home) await saveInterest(db, client.id, home.id, now)
+          const missing = { ...(agent.needsPhone && { askPhone: ASK_PHONE }), ...askName() }
+          const when = await requestAlert(db, { clientId: client.id, reason, listingId: home?.id ?? null }, agent.hours, {
+            now,
+            waitForDetails: Object.keys(missing).length > 0,
+          })
+          return { tellThem: `An agent will contact them ${when}, from the agent's own number`, ...missing }
+        },
+      ),
+    }),
   }
 }
 

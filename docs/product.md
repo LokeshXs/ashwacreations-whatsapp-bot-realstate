@@ -114,6 +114,7 @@ For the pilot, every alert goes to one Agent's personal WhatsApp, sent from the 
 
 ### When an Agent takes over
 
+- On Telegram, which doesn't give us phone numbers, the Bot shows a button to share theirs. The alert waits up to 3 minutes for the number or name, then goes without it. A number shared later is sent to the Agent too.
 - The Bot tells the Client that an Agent will contact them shortly from the Agent's own number.
 - The Agent calls or messages the Client from their own phone, outside the Bot's chat.
 - The Bot keeps answering listing questions if the Client messages again, but does not alert the Agent again for the same request.
