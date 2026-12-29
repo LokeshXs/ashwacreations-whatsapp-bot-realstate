@@ -18,9 +18,9 @@ Spec: `.scratch/whatsapp-bot/spec.md`
 
 - `npm run leads -- "<Agency>"` and `npm run chat-sample -- "<Agency>"` save into `exports/`, which git ignores. The time is in
   the file name, so a new file never replaces one with notes in it.
-- The Leads file has all Leads, not only the week's, the latest message first. "Agent alerted" is Yes, No, or Waiting when an
-  alert is saved but not sent yet, such as at night.
+- The Leads file has all Leads, not only the week's, the latest message first. "Agent alerted" is Yes, No, or On its way when
+  an alert is not sent yet, such as at night, or is being sent again because the Client shared their number later.
 - The chat sample is an Excel file too, with one row per message, so the reader can filter it and add notes. It counts a chat if
-  the Client wrote in the past 7 days, and shows only the messages of those days. It has no names or numbers of its own, but a
+  the Client wrote in the past 7 days, and shows it from the start, so that the reader sees what the replies build on. It has no names or numbers of its own, but a
   Client may have typed theirs.
 - Text cells have Excel's Text format, so that "=..." stays text even when someone edits the cell.

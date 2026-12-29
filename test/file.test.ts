@@ -317,7 +317,7 @@ test('the sheet with the homes is found by its columns, and two of them are refu
 const NOW = new Date('2027-01-12T06:30:00Z')
 const NEED: SavedNeed = { offer: 'rent', areas: ['Baner, Pune'], bedrooms: [2, 3], budget: 30000 }
 
-type Message = { at: string; text: string | null; direction?: 'in' | 'out' }
+type Message = { at: string; text: string | null; direction?: 'in' | 'out'; unconfirmed?: boolean }
 
 /** Saves a Client of the Agency with these messages, and returns the Client's ID. */
 async function addClient(chat: Message[], { name = agency, phone = null as string | null } = {}) {
@@ -327,7 +327,9 @@ async function addClient(chat: Message[], { name = agency, phone = null as strin
     .values({ agencyId, channel: 'whatsapp', channelClientId: `client-${++clientCount}`, phone })
     .returning()
   await db.insert(messages).values(
-    chat.map(({ at, text, direction = 'in' }) => ({ clientId: client!.id, direction, text, at: new Date(at), channelMessageId: `m${++messageCount}` })),
+    chat.map(({ at, text, direction = 'in', unconfirmed }) => ({
+      clientId: client!.id, direction, text, at: new Date(at), channelMessageId: unconfirmed ? null : `m${++messageCount}`,
+    })),
   )
   return client!.id
 }
@@ -386,7 +388,7 @@ test("the Leads file has the Agency's Leads and nobody else, the latest first", 
   await saveInterest(db, neighbours, await listingId('A-102', 'Next door'), NOW)
 
   expect(await leadsOf()).toEqual([
-    [null, null, null, 'A-101', new Date('2027-01-11'), 'Waiting'],
+    [null, null, null, 'A-101', new Date('2027-01-11'), 'On its way'],
     ['Asha', '+919800000001', 'to rent, 2 or 3 BHK, in Baner, Pune, up to ₹30,000 per month', 'A-101, A-102', new Date('2027-01-10'), 'Yes'],
     [null, null, 'to buy', null, new Date('2026-10-01'), 'No'],
   ])
@@ -414,14 +416,20 @@ test("the chat sample has all of the Agency's chats from the past week if there 
     { at: '2027-01-05T07:00:05Z', text: 'Yes, A-101.\nWant photos?', direction: 'out' },
     { at: '2027-01-05T07:01:00Z', text: null },
   ])
-  await addClient([{ at: '2027-01-11T20:00:00Z', text: 'hi' }])
+  await addClient([
+    { at: '2027-01-11T20:00:00Z', text: 'hi' },
+    { at: '2027-01-11T20:00:05Z', text: 'Hello!', direction: 'out', unconfirmed: true },
+  ])
 
   const { rows } = await chatSampleOf()
   expect(rows).toEqual([
+    // Without what was said earlier, the Bot's replies could look invented.
+    [1, new Date('2027-01-01T11:30:00Z'), 'Client', 'from an earlier week'],
     [1, new Date('2027-01-05T12:30:00Z'), 'Client', 'Any 2 BHK in Baner?'],
     [1, new Date('2027-01-05T12:30:05Z'), 'Bot', 'Yes, A-101.\nWant photos?'],
     [1, new Date('2027-01-05T12:31:00Z'), 'Client', '(not text, such as a photo or voice note)'],
     [2, new Date('2027-01-12T01:30:00Z'), 'Client', 'hi'],
+    [2, new Date('2027-01-12T01:30:05Z'), 'Bot (may not have arrived)', 'Hello!'],
   ])
 })
 
@@ -436,7 +444,7 @@ test('text from a Client is never a formula', async () => {
   const formula = '=HYPERLINK("https://evil.example","Open")'
   const client = await addClient([{ at: '2027-01-11T06:00:00Z', text: formula }])
   await saveName(db, client, formula)
-  await saveNeed(db, client, { ...NEED, offer: null, areas: [], bedrooms: [], budget: null }, NOW)
+  await saveNeed(db, client, NEED, NOW)
   const [leads, chats] = [join(folder, 'leads.xlsx'), join(folder, 'chats.xlsx')]
   await writeLeadsFile(db, agency, leads)
   await writeChatSample(db, agency, chats, NOW)

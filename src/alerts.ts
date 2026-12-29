@@ -33,13 +33,16 @@ const RETRY_MS = 60_000
 const CHECK_EVERY_MS = 1000
 
 // India has one time zone, without summer time.
-export const INDIA_OFFSET_MS = 5.5 * 3600_000
+const INDIA_OFFSET_MS = 5.5 * 3600_000
+
+/** A date whose UTC fields show the time in India. */
+export const indiaTime = (at: Date) => new Date(at.getTime() + INDIA_OFFSET_MS)
 
 /** This time if it is within working hours, or else when they next start. */
 function nextWorkingTime({ days, opensAt, closesAt }: WorkingHours, at: Date): Date {
-  const [date, time] = new Date(at.getTime() + INDIA_OFFSET_MS).toISOString().split('T') as [string, string]
+  const [date, time] = indiaTime(at).toISOString().split('T') as [string, string]
   const today = new Date(`${date}T${opensAt}:00+05:30`)
-  const isWorkingDay = (opening: Date) => days.includes(new Date(opening.getTime() + INDIA_OFFSET_MS).getUTCDay())
+  const isWorkingDay = (opening: Date) => days.includes(indiaTime(opening).getUTCDay())
   if (isWorkingDay(today) && time >= opensAt && time < closesAt) return at
   let opening = today
   while (opening <= at || !isWorkingDay(opening)) opening = new Date(opening.getTime() + DAY_MS)
@@ -53,7 +56,7 @@ function describeContact(alertDueAt: Date, hours: WorkingHours, now: Date) {
   if (dueAt.getTime() - now.getTime() <= DETAILS_WAIT_MS) return 'shortly'
   const format = (options: Intl.DateTimeFormatOptions) => dueAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', ...options })
   const day = `${format({ weekday: 'long' })}, ${format({ day: 'numeric', month: 'long' })}`
-  const indiaDay = (at: Date) => Math.floor((at.getTime() + INDIA_OFFSET_MS) / DAY_MS)
+  const indiaDay = (at: Date) => Math.floor(indiaTime(at).getTime() / DAY_MS)
   const daysAway = indiaDay(dueAt) - indiaDay(now)
   const when = daysAway === 0 ? `today (${day})` : daysAway === 1 ? `tomorrow (${day})` : `on ${day}`
   return `${when}, some time after ${format({ hour: 'numeric', minute: '2-digit', hour12: true })}`

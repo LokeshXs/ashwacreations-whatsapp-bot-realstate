@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { INDIA_OFFSET_MS } from './alerts.ts'
+import { indiaTime } from './alerts.ts'
 import { loadConfig } from './config.ts'
 import { openDatabase } from './db.ts'
 import { writeChatSample, writeLeadsFile } from './weekly-files.ts'
@@ -17,7 +17,7 @@ try {
   const folder = fileURLToPath(new URL('../exports/', import.meta.url))
   await mkdir(folder, { recursive: true })
   // With the time, so that a new file never replaces one that somebody has written notes in.
-  const time = new Date(now.getTime() + INDIA_OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ').replaceAll(':', '-')
+  const time = indiaTime(now).toISOString().slice(0, 19).replace('T', ' ').replaceAll(':', '-')
   const path = `${folder}${name.replace(/[^\p{L}\p{M}\p{N} ]+/gu, '-')} ${what} ${time}.xlsx`
   const count = what === 'leads' ? await writeLeadsFile(db, name, path) : await writeChatSample(db, name, path, now)
   console.log(`${what === 'leads' ? 'Leads' : 'Chats'}: ${count}\nSaved in ${path}`)

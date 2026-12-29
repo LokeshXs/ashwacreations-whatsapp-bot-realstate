@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, max, sql } from 'drizzle-orm'
 import writeExcelFile, { type Row } from 'write-excel-file/node'
 import { findAgencyByName } from './agencies.ts'
-import { INDIA_OFFSET_MS } from './alerts.ts'
+import { indiaTime } from './alerts.ts'
 import type { Database } from './db.ts'
 import { describeNeed } from './leads.ts'
 import { alerts, clientListings, clients, listings, messages } from './schema.ts'
@@ -51,43 +51,43 @@ export async function writeLeadsFile(db: Database, agencyName: string, path: str
     text(client.need && describeNeed(client.need)),
     text(codes),
     { value: new Date(indiaTime(lastAt!).setUTCHours(0, 0, 0, 0)), format: 'd mmm yyyy' },
-    // An alert waits for working hours, or for the Client's phone number.
-    alertSent ? 'Yes' : alertSent === false ? 'Waiting' : 'No',
+    // Also after an alert that is being sent again, as the Client shared their phone number later.
+    alertSent ? 'Yes' : alertSent === false ? 'On its way' : 'No',
   ]))
   return leads.length
 }
 
 /**
- * Writes an Excel file with 50 random chats of the Agency from the past week, or all of them if there are fewer.
+ * Writes an Excel file with 50 random chats in which a Client of the Agency wrote in the past week, or all of them if
+ * there are fewer. Each is there from its start, as the Bot's replies build on what was said earlier.
  * Returns how many there are.
  */
 export async function writeChatSample(db: Database, agencyName: string, path: string, now: Date) {
   const agency = await findAgencyByName(db, agencyName)
-  const inPastWeek = gt(messages.at, new Date(now.getTime() - WEEK_MS))
   const sample = db
     .select({ id: clients.id })
     .from(clients)
     .innerJoin(messages, eq(messages.clientId, clients.id))
-    .where(and(eq(clients.agencyId, agency.id), eq(messages.direction, 'in'), inPastWeek))
+    .where(and(eq(clients.agencyId, agency.id), eq(messages.direction, 'in'), gt(messages.at, new Date(now.getTime() - WEEK_MS))))
     .groupBy(clients.id)
     .orderBy(sql`random()`)
     .limit(SAMPLE_SIZE)
   const lines = await db
     .select()
     .from(messages)
-    .where(and(inArray(messages.clientId, sample), inPastWeek))
+    .where(inArray(messages.clientId, sample))
     .orderBy(asc(messages.clientId), asc(messages.id))
 
   const chats = [...new Set(lines.map(({ clientId }) => clientId))]
   await writeSheet(path, [
     { title: 'Chat', width: 8 },
     { title: 'Time', width: 22 },
-    { title: 'From', width: 10 },
+    { title: 'From', width: 26 },
     { title: 'Message', width: 90 },
   ], lines.map((line) => [
     chats.indexOf(line.clientId) + 1,
     { value: indiaTime(line.at), format: 'd mmm yyyy h:mm AM/PM' },
-    line.direction === 'in' ? 'Client' : 'Bot',
+    line.direction === 'in' ? 'Client' : line.channelMessageId ? 'Bot' : 'Bot (may not have arrived)',
     text(line.text ?? '(not text, such as a photo or voice note)'),
   ]))
   return chats.length
@@ -100,6 +100,3 @@ async function writeSheet(path: string, columns: { title: string; width: number 
 
 /** The Text format ('@') stops Excel from turning a Client's "=..." into a formula, even when someone edits the cell. */
 const text = (value: string | null) => (value ? { value, format: '@', wrap: true } : null)
-
-/** Excel has no time zones, so the cell holds India's date and time. */
-const indiaTime = (at: Date) => new Date(at.getTime() + INDIA_OFFSET_MS)
