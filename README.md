@@ -62,6 +62,17 @@ npm run import-listings -- "Sunrise Homes" listings.xlsx
 It checks the whole file, shows what will be added, changed and hidden, and applies it when you type `yes`. The file must
 list every home the Agency offers, as homes missing from it are hidden from Clients.
 
+## Every week: the Leads file and the chat sample
+
+```sh
+npm run leads -- "Sunrise Homes"
+npm run chat-sample -- "Sunrise Homes"
+```
+
+The first saves an Excel file with all the Agency's Leads, to send to the Agency. The second saves 50 random chats from the past
+week for us to read, or all of them if there are fewer. Each command prints where its file is, in `exports/`. The files
+contain Clients' personal details, so git ignores that folder.
+
 ## Develop
 
 - `npm test` runs the chat test and the file test. They need the local database, and create their own `chat_test_*` and

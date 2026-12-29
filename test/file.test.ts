@@ -1,16 +1,21 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import pg from 'pg'
+import readExcelFile from 'read-excel-file/node'
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest'
 import writeExcelFile, { type Row } from 'write-excel-file/node'
-import { addAgency } from '../src/agencies.ts'
+import { addAgency, findAgencyByName } from '../src/agencies.ts'
 import { openDatabase, type Database } from '../src/db.ts'
+import { writeChatSample, writeLeadsFile } from '../src/weekly-files.ts'
+import { saveInterest, saveName, saveNeed, type SavedNeed } from '../src/leads.ts'
 import { importListings } from '../src/listings-file.ts'
+import { alerts, clients, messages } from '../src/schema.ts'
 
 const ADMIN_URL = 'postgres://bot:bot@127.0.0.1:5433/bot'
 const database = `file_test_${process.pid}`
@@ -307,4 +312,172 @@ test('the sheet with the homes is found by its columns, and two of them are refu
   const { imported, output } = await importFile(path)
   expect(imported).toBe(false)
   expect(output).toContain('More than one sheet has homes (Old, Homes)')
+})
+
+const NOW = new Date('2027-01-12T06:30:00Z')
+const NEED: SavedNeed = { offer: 'rent', areas: ['Baner, Pune'], bedrooms: [2, 3], budget: 30000 }
+
+type Message = { at: string; text: string | null; direction?: 'in' | 'out' }
+
+/** Saves a Client of the Agency with these messages, and returns the Client's ID. */
+async function addClient(chat: Message[], { name = agency, phone = null as string | null } = {}) {
+  const { id: agencyId } = await findAgencyByName(db, name)
+  const [client] = await db
+    .insert(clients)
+    .values({ agencyId, channel: 'whatsapp', channelClientId: `client-${++clientCount}`, phone })
+    .returning()
+  await db.insert(messages).values(
+    chat.map(({ at, text, direction = 'in' }) => ({ clientId: client!.id, direction, text, at: new Date(at), channelMessageId: `m${++messageCount}` })),
+  )
+  return client!.id
+}
+let clientCount = 0
+let messageCount = 0
+
+const listingId = async (code: string, name = agency) => {
+  const { id: agencyId } = await findAgencyByName(db, name)
+  const { rows } = await db.$client.query('select id from listings where agency_id = $1 and code = $2', [agencyId, code])
+  return rows[0].id as number
+}
+
+async function readRows(path: string) {
+  const [sheet] = await readExcelFile(await readFile(path))
+  return sheet!.data
+}
+
+const LEADS_HEADER = ['Name', 'Phone number', 'Looking for', 'Listings asked about', 'Last message', 'Agent alerted']
+
+async function leadsOf(name = agency) {
+  const path = join(folder, `${files++}.xlsx`)
+  const count = await writeLeadsFile(db, name, path)
+  const rows = await readRows(path)
+  expect(rows[0]).toEqual(LEADS_HEADER)
+  expect(rows).toHaveLength(count + 1)
+  return rows.slice(1)
+}
+
+test("the Leads file has the Agency's Leads and nobody else, the latest first", async () => {
+  await addAgency(db, 'Next door', 'telegram', 'next-door')
+  await importRows([FLAT, RENTED])
+  await importRows([RENTED], { name: 'Next door' })
+  // 10 January in India, though still the 9th in UTC.
+  const asha = await addClient(
+    [
+      { at: '2027-01-09T20:00:00Z', text: 'Is A-102 free?' },
+      { at: '2027-01-11T06:00:00Z', text: 'Yes, it is', direction: 'out' },
+    ],
+    { phone: '919800000001' },
+  )
+  await saveName(db, asha, 'Asha')
+  await saveNeed(db, asha, NEED, NOW)
+  await saveInterest(db, asha, await listingId('A-102'), NOW)
+  await saveInterest(db, asha, await listingId('A-101'), NOW)
+  await db.insert(alerts).values([
+    { clientId: asha, reason: 'visit', requestedAt: NOW, dueAt: NOW, sentAt: NOW },
+    { clientId: asha, reason: 'loan', requestedAt: NOW, dueAt: NOW },
+  ])
+  const waiting = await addClient([{ at: '2027-01-11T06:00:00Z', text: 'Can I visit A-101?' }])
+  await saveInterest(db, waiting, await listingId('A-101'), NOW)
+  await db.insert(alerts).values({ clientId: waiting, reason: 'visit', requestedAt: NOW, dueAt: NOW })
+  const browsing = await addClient([{ at: '2026-10-01T06:00:00Z', text: 'Any homes to buy?' }])
+  await saveNeed(db, browsing, { offer: 'sale', areas: [], bedrooms: [], budget: null }, NOW)
+  await addClient([{ at: '2027-01-11T06:00:00Z', text: 'hi' }])
+  const neighbours = await addClient([{ at: '2027-01-11T06:00:00Z', text: 'A-102?' }], { name: 'Next door', phone: '919800000009' })
+  await saveInterest(db, neighbours, await listingId('A-102', 'Next door'), NOW)
+
+  expect(await leadsOf()).toEqual([
+    [null, null, null, 'A-101', new Date('2027-01-11'), 'Waiting'],
+    ['Asha', '+919800000001', 'to rent, 2 or 3 BHK, in Baner, Pune, up to ₹30,000 per month', 'A-101, A-102', new Date('2027-01-10'), 'Yes'],
+    [null, null, 'to buy', null, new Date('2026-10-01'), 'No'],
+  ])
+  expect(await leadsOf('Next door')).toEqual([[null, '+919800000009', null, 'A-102', new Date('2027-01-11'), 'No']])
+})
+
+const CHATS_HEADER = ['Chat', 'Time', 'From', 'Message']
+
+async function chatSampleOf(name = agency) {
+  const path = join(folder, `${files++}.xlsx`)
+  const count = await writeChatSample(db, name, path, NOW)
+  const rows = await readRows(path)
+  expect(rows[0]).toEqual(CHATS_HEADER)
+  expect(new Set(rows.slice(1).map(([chat]) => chat)).size).toBe(count)
+  return { count, rows: rows.slice(1) }
+}
+
+test("the chat sample has all of the Agency's chats from the past week if there are few", async () => {
+  await addAgency(db, 'Across the road', 'telegram', 'across-the-road')
+  await addClient([{ at: '2027-01-11T06:00:00Z', text: 'a neighbour' }], { name: 'Across the road' })
+  await addClient([{ at: '2027-01-05T06:00:00Z', text: 'too long ago' }])
+  await addClient([
+    { at: '2027-01-01T06:00:00Z', text: 'from an earlier week' },
+    { at: '2027-01-05T07:00:00Z', text: 'Any 2 BHK in Baner?' },
+    { at: '2027-01-05T07:00:05Z', text: 'Yes, A-101.\nWant photos?', direction: 'out' },
+    { at: '2027-01-05T07:01:00Z', text: null },
+  ])
+  await addClient([{ at: '2027-01-11T20:00:00Z', text: 'hi' }])
+
+  const { rows } = await chatSampleOf()
+  expect(rows).toEqual([
+    [1, new Date('2027-01-05T12:30:00Z'), 'Client', 'Any 2 BHK in Baner?'],
+    [1, new Date('2027-01-05T12:30:05Z'), 'Bot', 'Yes, A-101.\nWant photos?'],
+    [1, new Date('2027-01-05T12:31:00Z'), 'Client', '(not text, such as a photo or voice note)'],
+    [2, new Date('2027-01-12T01:30:00Z'), 'Client', 'hi'],
+  ])
+})
+
+test('the chat sample has 50 random chats if there are more', async () => {
+  for (let i = 0; i < 60; i++) await addClient([{ at: '2027-01-11T06:00:00Z', text: `chat ${i}` }])
+  const [first, second] = [await chatSampleOf(), await chatSampleOf()]
+  expect([first.count, second.count]).toEqual([50, 50])
+  expect(first.rows.map(([, , , message]) => message)).not.toEqual(second.rows.map(([, , , message]) => message))
+})
+
+test('text from a Client is never a formula', async () => {
+  const formula = '=HYPERLINK("https://evil.example","Open")'
+  const client = await addClient([{ at: '2027-01-11T06:00:00Z', text: formula }])
+  await saveName(db, client, formula)
+  await saveNeed(db, client, { ...NEED, offer: null, areas: [], bedrooms: [], budget: null }, NOW)
+  const [leads, chats] = [join(folder, 'leads.xlsx'), join(folder, 'chats.xlsx')]
+  await writeLeadsFile(db, agency, leads)
+  await writeChatSample(db, agency, chats, NOW)
+
+  expect((await readRows(leads))[1]![0]).toBe(formula)
+  expect((await readRows(chats))[1]![3]).toBe(formula)
+  for (const [path, cell] of [[leads, 'A2'], [chats, 'D2']] as const) {
+    const files = unzipSync(await readFile(path))
+    const xml = (end: string) => strFromU8(files[Object.keys(files).find((name) => name.endsWith(end))!]!)
+    expect(xml('sheet1.xml')).not.toContain('<f')
+    // Text format, number 49 in Excel, keeps it text when someone edits the cell.
+    const style = new RegExp(`r="${cell}" s="(\\d+)"`).exec(xml('sheet1.xml'))![1]
+    expect([...xml('styles.xml').matchAll(/<xf [^>]*>/g)][Number(style)]![0]).toContain('numFmtId="49"')
+  }
+})
+
+test('the commands save each file in a folder that git ignores, without replacing an earlier one', async () => {
+  const run = promisify(execFile)
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const command = (what: string, name: string) =>
+    run(process.execPath, [join(root, 'src/export.ts'), what, name], {
+      cwd: folder,
+      env: { ...process.env, DATABASE_URL: databaseUrl, CHANNEL: 'telegram', TELEGRAM_BOT_TOKEN: 't', AI_API_KEY: 'k' },
+    })
+  const name = `../Sharma/Sons: ${process.pid}`
+  await addAgency(db, name, 'telegram', 'sharma')
+  await saveNeed(db, await addClient([{ at: new Date().toISOString(), text: 'hello' }], { name }), NEED, NOW)
+
+  const saved: string[] = []
+  try {
+    for (const [what, output] of [['leads', 'Leads: 1'], ['chats', 'Chats: 1'], ['chats', 'Chats: 1']] as const) {
+      const { stdout } = await command(what, name)
+      expect(stdout).toContain(output)
+      saved.push(/Saved in (.*)/.exec(stdout)![1]!)
+    }
+    expect(new Set(saved).size).toBe(3)
+    expect(await readRows(saved[0]!)).toHaveLength(2)
+    for (const path of saved) await run('git', ['check-ignore', path], { cwd: root })
+  } finally {
+    for (const path of saved) await rm(path)
+  }
+  await expect(command('leads', 'Nobody')).rejects.toThrow('There is no Agency named "Nobody"')
+  await expect(command('homes', name)).rejects.toThrow('Usage')
 })

@@ -38,7 +38,7 @@ export function describeClient({ name, need }: Pick<Client, 'name' | 'need'>) {
   return parts.length > 0 ? parts.join('. ') : undefined
 }
 
-function describeNeed({ offer, areas, bedrooms, budget }: SavedNeed) {
+export function describeNeed({ offer, areas, bedrooms, budget }: SavedNeed) {
   return [
     offer && (offer === 'rent' ? 'to rent' : 'to buy'),
     bedrooms.length > 0 && `${bedrooms.join(' or ')} BHK`,

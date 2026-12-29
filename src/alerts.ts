@@ -33,7 +33,7 @@ const RETRY_MS = 60_000
 const CHECK_EVERY_MS = 1000
 
 // India has one time zone, without summer time.
-const INDIA_OFFSET_MS = 5.5 * 3600_000
+export const INDIA_OFFSET_MS = 5.5 * 3600_000
 
 /** This time if it is within working hours, or else when they next start. */
 function nextWorkingTime({ days, opensAt, closesAt }: WorkingHours, at: Date): Date {
